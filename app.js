@@ -2638,29 +2638,23 @@ async function renderPlanHiresVector() {
   const pdfScale = (imgRect.width / Math.max(baseVp.width, 1)) * dpr;
   if (!Number.isFinite(pdfScale) || pdfScale <= 0) return;
 
-  const fullVp = pdfPage.getViewport({ scale: pdfScale });
+  const pageX = leftInStage * dpr;
+  const pageY = topInStage * dpr;
+  const pageW = imgRect.width * dpr;
+  const pageH = imgRect.height * dpr;
+
+  // Render onto an unclipped offscreen canvas using viewport offsetX/offsetY so PDFs with
+  // page-level transparency groups (e.g. CorelDRAW aerial orthophotos) never drop raster layers.
+  const fullVp = pdfPage.getViewport({ scale: pdfScale, offsetX: pageX, offsetY: pageY });
   const offCanvas = document.createElement('canvas');
   offCanvas.width = wPx;
   offCanvas.height = hPx;
   const ctx = offCanvas.getContext('2d');
   if (!ctx) return;
 
-  // Clip strictly to the PDF page rectangle inside the viewport so surrounding stage background stays transparent
-  const pageX = leftInStage * dpr;
-  const pageY = topInStage * dpr;
-  const pageW = imgRect.width * dpr;
-  const pageH = imgRect.height * dpr;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(pageX, pageY, pageW, pageH);
-  ctx.clip();
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(pageX, pageY, pageW, pageH);
-
   const task = pdfPage.render({
     canvasContext: ctx,
     viewport: fullVp,
-    transform: [1, 0, 0, 1, pageX, pageY],
   });
   planHiresRenderTask = task;
   try {
@@ -2670,7 +2664,6 @@ async function renderPlanHiresVector() {
     return;
   } finally {
     if (planHiresRenderTask === task) planHiresRenderTask = null;
-    ctx.restore();
   }
 
   if (seq !== planHiresSeq || !state.isSplitCompare || planDragStart) return;
@@ -2679,7 +2672,13 @@ async function renderPlanHiresVector() {
   const dstCtx = canvas.getContext('2d');
   if (!dstCtx) return;
   dstCtx.clearRect(0, 0, wPx, hPx);
+  // Clip strictly to the PDF page rectangle on copy so surrounding stage background stays transparent
+  dstCtx.save();
+  dstCtx.beginPath();
+  dstCtx.rect(pageX, pageY, pageW, pageH);
+  dstCtx.clip();
   dstCtx.drawImage(offCanvas, 0, 0);
+  dstCtx.restore();
   canvas.classList.remove('hidden');
 }
 
