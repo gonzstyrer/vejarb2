@@ -1,4 +1,18 @@
-// vejarb — Frontend app (virker både via server.js og direkte på GitHub Pages)
+// vejarb2 — Frontend app (virker både via server.js og direkte på GitHub Pages)
+
+import {
+  escapeHtml,
+  buildAnalyzePlanPrompt,
+  buildCopilotPrompt,
+  buildVisualGroundPrompt,
+  callGeminiGenerate,
+} from './shared-ai.js?v=20261229a';
+import {
+  toMetersXY,
+  polyLengthM,
+  trimPolyEnd,
+  checkRoutesShared,
+} from './shared-routes.js?v=20261229a';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
@@ -13,6 +27,9 @@ const state = {
   closurePts: [],
   extraClosureSegments: [],
   detourPts: [],
+  closureSource: 'manual', // 'manual' | 'ai-osm' | 'ai-coarse' | 'copilot'
+  closureConfirmed: true,
+  groundWarning: '',
   hasServerApi: false,
   hasServerGeminiKey: false,
   lastResult: null,
@@ -65,6 +82,48 @@ function setCenter(lat, lon, pan = true) {
     if (coordsEl) coordsEl.value = `${state.lat.toFixed(6)}, ${state.lon.toFixed(6)}`;
   });
   if (pan) map.setView([state.lat, state.lon], Math.max(map.getZoom(), 15));
+}
+
+function updateClosureConfirmUI() {
+  const box = $('closure-confirm-box');
+  const statusEl = $('closure-confirm-status');
+  const chk = $('closure-confirm-check');
+  const btnCheck = $('btn-check');
+  if (!box || !statusEl || !chk || !btnCheck) return;
+
+  const needsReview = state.closureSource !== 'manual';
+  if (!needsReview) {
+    box.classList.add('hidden');
+    chk.checked = true;
+    btnCheck.disabled = false;
+    btnCheck.title = '';
+    return;
+  }
+
+  const isWarning = Boolean(state.groundWarning) || state.closureSource === 'ai-coarse' || state.aiInfo?.confidence === 'low';
+  if (state.closureConfirmed) {
+    statusEl.textContent = '✅ Spærringen er godkendt på kortet — klar til rutetjek.';
+  } else if (state.groundWarning) {
+    statusEl.textContent = `⚠️ ${state.groundWarning} — kontrollér og tilret evt. den røde streg på kortet før rutetjek.`;
+  } else if (state.closureSource === 'ai-osm') {
+    statusEl.textContent = '🗺️ Finjusteret mod OpenStreetMap. Kontrollér den røde streg på kortet før rutetjek.';
+  } else {
+    statusEl.textContent = '⚠️ Foreløbig placering fra planen. Kontrollér eller tegn den røde streg på kortet før rutetjek.';
+  }
+
+  box.classList.remove('hidden');
+  box.classList.toggle('is-confirmed', state.closureConfirmed);
+  box.classList.toggle('is-warning', !state.closureConfirmed && isWarning);
+  chk.checked = state.closureConfirmed;
+  btnCheck.disabled = !state.closureConfirmed;
+  btnCheck.title = state.closureConfirmed ? '' : 'Bekræft den røde spærring på kortet ovenfor før rutetjek';
+}
+
+function markClosureManuallyConfirmed() {
+  if (state.closureSource !== 'manual' && !state.closureConfirmed) {
+    state.closureConfirmed = true;
+    updateClosureConfirmUI();
+  }
 }
 
 function getAllClosureSegments() {
@@ -146,6 +205,7 @@ function redrawUserLines() {
         if (polyStripe) polyStripe.setLatLngs(cur);
       });
       handle.on('dragend', () => {
+        markClosureManuallyConfirmed();
         if (!isPrimary) return;
         const cur = getSeg();
         const mid = cur[Math.floor(cur.length / 2)];
@@ -187,6 +247,7 @@ map.on('click', (e) => {
   if (state.drawMode === 'closure') {
     state.closurePts.push(pt);
     if (state.closurePts.length === 1) setCenter(pt[0], pt[1], false);
+    markClosureManuallyConfirmed();
   } else if (state.drawMode === 'detour') {
     state.detourPts.push(pt);
   }
@@ -200,14 +261,23 @@ map.on('dblclick', (e) => {
   }
 });
 
+$('closure-confirm-check')?.addEventListener('change', (e) => {
+  state.closureConfirmed = Boolean(e.target.checked);
+  updateClosureConfirmUI();
+});
+
 $('btn-draw-closure').addEventListener('click', () => setDrawMode('closure'));
 $('btn-draw-detour').addEventListener('click', () => setDrawMode('detour'));
 $('btn-clear-draw').addEventListener('click', () => {
   state.closurePts = [];
   state.extraClosureSegments = [];
   state.detourPts = [];
+  state.closureSource = 'manual';
+  state.closureConfirmed = true;
+  state.groundWarning = '';
   setDrawMode(null);
   redrawUserLines();
+  updateClosureConfirmUI();
 });
 
 // Parse manual coordinate input (if present)
@@ -700,39 +770,6 @@ async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000) {
     }
   }
   return fallback;
-}
-
-function polyLengthM(poly, refLat) {
-  let sum = 0;
-  for (let i = 1; i < poly.length; i++) {
-    const [ax, ay] = toMetersXY(poly[i - 1][0], poly[i - 1][1], refLat);
-    const [bx, by] = toMetersXY(poly[i][0], poly[i][1], refLat);
-    sum += Math.hypot(bx - ax, by - ay);
-  }
-  return sum;
-}
-
-function trimPolyEnd(poly, trimMeters, fromEnd, refLat) {
-  if (poly.length < 2 || trimMeters <= 0) return poly;
-  const pts = fromEnd ? [...poly].reverse() : [...poly];
-  let rem = trimMeters;
-  while (pts.length >= 2 && rem > 0) {
-    const [ax, ay] = toMetersXY(pts[0][0], pts[0][1], refLat);
-    const [bx, by] = toMetersXY(pts[1][0], pts[1][1], refLat);
-    const segLen = Math.hypot(bx - ax, by - ay);
-    if (segLen <= rem) {
-      rem -= segLen;
-      pts.shift();
-    } else {
-      const f = rem / segLen;
-      pts[0] = [
-        Number((pts[0][0] + (pts[1][0] - pts[0][0]) * f).toFixed(6)),
-        Number((pts[0][1] + (pts[1][1] - pts[0][1]) * f).toFixed(6)),
-      ];
-      rem = 0;
-    }
-  }
-  return fromEnd ? pts.reverse() : pts;
 }
 
 async function buildInsetClosureFromSingleIntersection(hit, closedStreet, cityPart) {
@@ -1654,7 +1691,11 @@ async function handleFile(file) {
   state.closurePts = [];
   state.extraClosureSegments = [];
   state.detourPts = [];
+  state.closureSource = 'manual';
+  state.closureConfirmed = true;
+  state.groundWarning = '';
   redrawUserLines();
+  updateClosureConfirmUI();
 
   if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
     setStatus('Indlæser PDF-skilteplan...');
@@ -1808,24 +1849,42 @@ async function runAiAnalysis(localKey) {
     }
 
     state.aiInfo = info;
+    state.groundWarning = '';
     let locatedVia = await locateFromAiInfo(info);
+    let groundOk = false;
 
     // Pass 2: Visual Map Grounding against a real stitched OpenStreetMap tile image with 0-1000 coordinate grid
     if (locatedVia && (localKey || state.hasServerGeminiKey)) {
       try {
         aiBox.textContent = '🗺️ Finjusterer spærring mod OpenStreetMap-kort...';
-        const groundedVia = await refineClosureWithOsmVisualGround(localKey, info, (msg) => {
+        const groundRes = await refineClosureWithOsmVisualGround(localKey, info, (msg) => {
           aiBox.textContent = msg;
         });
-        if (groundedVia) locatedVia = groundedVia;
-      } catch {}
+        if (groundRes?.ok && groundRes.label) {
+          locatedVia = groundRes.label;
+          groundOk = true;
+        } else if (groundRes?.reason) {
+          state.groundWarning = `OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`;
+        }
+      } catch (groundErr) {
+        state.groundWarning = `OSM-kortfinjustering fejlede (${groundErr.message || 'ukendt fejl'}) — viser grovere trin 1-placering`;
+      }
     }
 
-    renderAiBox(info, '🤖 AI-aflæsning', locatedVia);
+    if (info?.confidence === 'low' && !state.groundWarning) {
+      state.groundWarning = 'AI er usikker på aflæsningen — kontrollér den røde strækning ekstra grundigt';
+    }
+
+    state.closureSource = groundOk ? 'ai-osm' : 'ai-coarse';
+    state.closureConfirmed = false;
+    updateClosureConfirmUI();
+
+    renderAiBox(info, '🤖 AI-aflæsning', locatedVia, state.groundWarning);
     setStatus(
       locatedVia
-        ? `Skilteplan aflæst — punkt sat via ${locatedVia}. Ret evt. punktet eller tegn strækning og klik "Tjek busruter".`
-        : 'Skilteplan aflæst, men adressen kunne ikke findes på kortet. Tegn den spærrede strækning direkte på kortet.'
+        ? `Skilteplan aflæst — punkt sat via ${locatedVia}.${state.groundWarning ? ` ⚠️ ${state.groundWarning}.` : ''} Kontrollér den røde strækning og bekræft i Trin 2 før rutetjek.`
+        : 'Skilteplan aflæst, men adressen kunne ikke findes på kortet. Tegn den spærrede strækning direkte på kortet.',
+      !locatedVia
     );
   } catch (err) {
     const overloadHint = /503|timeout/i.test(err.message)
@@ -1837,7 +1896,7 @@ async function runAiAnalysis(localKey) {
   }
 }
 
-function renderAiBox(info, labelPrefix, locatedVia = '') {
+function renderAiBox(info, labelPrefix, locatedVia = '', warningMsg = '') {
   const aiBox = $('ai-box');
   const signsText = Array.isArray(info.signsFound) && info.signsFound.length ? info.signsFound.join(', ') : '';
   const o45Text =
@@ -1845,23 +1904,27 @@ function renderAiBox(info, labelPrefix, locatedVia = '') {
   const headline = info.address || info.closedStreet || info.title || 'Skilteplan';
   const locSummary = locatedVia ? `📍 ${locatedVia}` : '⚠️ Ikke fundet automatisk — tegn strækningen på kortet';
   const rows = [
-    info.title ? `<div><b>Plan:</b> ${info.title}</div>` : '',
-    info.address ? `<div><b>Adresse:</b> ${info.address}</div>` : '',
-    o45Text ? `<div><b>O45-spærringer:</b> ${o45Text}</div>` : '',
-    info.closedStreet ? `<div><b>Spærret vej:</b> ${info.closedStreet}</div>` : '',
-    info.closedDescription ? `<div><b>Strækning:</b> ${info.closedDescription}</div>` : '',
-    info.detourDescription ? `<div><b>Omkørsel:</b> ${info.detourDescription}</div>` : '',
-    info.blindVejInfo ? `<div><b>Blind vej:</b> ${info.blindVejInfo}</div>` : '',
-    signsText ? `<div><b>Fundne skilte:</b> ${signsText}</div>` : '',
-    `<div><b>Kortpunkt:</b> ${locSummary}</div>`,
+    info.title ? `<div><b>Plan:</b> ${escapeHtml(info.title)}</div>` : '',
+    info.address ? `<div><b>Adresse:</b> ${escapeHtml(info.address)}</div>` : '',
+    o45Text ? `<div><b>O45-spærringer:</b> ${escapeHtml(o45Text)}</div>` : '',
+    info.closedStreet ? `<div><b>Spærret vej:</b> ${escapeHtml(info.closedStreet)}</div>` : '',
+    info.closedDescription ? `<div><b>Strækning:</b> ${escapeHtml(info.closedDescription)}</div>` : '',
+    info.detourDescription ? `<div><b>Omkørsel:</b> ${escapeHtml(info.detourDescription)}</div>` : '',
+    info.blindVejInfo ? `<div><b>Blind vej:</b> ${escapeHtml(info.blindVejInfo)}</div>` : '',
+    signsText ? `<div><b>Fundne skilte:</b> ${escapeHtml(signsText)}</div>` : '',
+    `<div><b>Kortpunkt:</b> ${escapeHtml(locSummary)}</div>`,
   ].filter(Boolean);
+  const warningHtml = warningMsg
+    ? `<div class="ai-warning-banner">⚠️ ${escapeHtml(warningMsg)}</div>`
+    : '';
+  const icon = escapeHtml(labelPrefix.split(' ')[0]);
 
   aiBox.innerHTML = `
     <details class="ai-details">
       <summary title="Klik for at se alle detaljer fra AI-aflæsningen">
         <div class="ai-summary-main">
-          <span class="ai-summary-title">${labelPrefix.split(' ')[0]} ${headline}</span>
-          <span class="ai-summary-sub">${locSummary}</span>
+          <span class="ai-summary-title">${icon} ${escapeHtml(headline)}</span>
+          <span class="ai-summary-sub">${escapeHtml(locSummary)}</span>
         </div>
         <span class="ai-summary-toggle">
           <span class="ai-toggle-more">Detaljer</span>
@@ -1873,63 +1936,14 @@ function renderAiBox(info, labelPrefix, locatedVia = '') {
         ${rows.join('')}
       </div>
     </details>
+    ${warningHtml}
   `;
   aiBox.classList.remove('hidden');
 }
 
-const DANISH_SIGNS_GUIDE = `Dansk skilteliste til vejarbejde (afmærkningsbekendtgørelsen):
-- HØJESTE PRIORITET — SKILTETS FAKTISKE PLACERING, PIL & VEJNAVNESKIFT VED KRYDS: Ignorér vejnavnet i projektets overskrift/titel OG i filnavnet på almindelige skilteplaner (brug KUN filnavn som vejnavne-hint på NT-omlægningskort med NT-logo)! Mange danske gader skifter navn på hver side af en krydsende hovedvej (fx "Lundevej" vest for Barfredsvej bliver til "Fasanvej" øst for Barfredsvej mod Ørnevej — og begge sider kan have husnummer 4-6!). Kig derfor altid visuelt på selve kortet, følg pilen fra hvert O45-/C21-skilt ind på den konkrete vej, tjek hvilken SIDE af hovedkrydset spærringen ligger på (mellem hvilke to tværveje/landemærker, fx mellem Barfredsvej og Ørnevej), og angiv altid de to nærmeste krydsende tværveje på hver side af spærringen i "betweenCrossStreets" (fx ["Barfredsvej", "Ørnevej"]).
-- O45 (rød/hvid afspærringsbom / spærrebom) markerer de PRÆCISE steder for spærringen! TÆL HVER ENESTE rød/hvide O45-bom på kortet — både vandrette og lodrette — OGSÅ hvis en O45-bom er lille (ofte med små gule lys/prikker) eller står lige under en gul F14-pil eller ved et vejnummer (fx "[585]") uden vejnavn lige ved siden af (følg i så fald vejnummeret/hovedvejen ud på hele planen for at finde vejnavnet, fx "Gærumvej"). Ved længere hovedgade-/bymidte-spærringer (fx byfest): følg hele den spærrede hovedgade ud til BEGGE yderender, så både første og sidste O45-kryds langs hovedgaden + spærrede sideveje kommer med i "closureLocations" (aldrig kun ét punkt i den ene ende). Skriv alle O45-steder i "closureLocations".
-- TVÆRVEJS-ENDE & SKJULTE HOVEDVEJSNAVNE: Når en tværvej forbinder to parallelle veje (fx en gennemgående hovedvej i nord og en parallel sidevej/kirkevej i syd), så tjek ALTID hvilken ende af tværvejen O45-bommen faktisk sidder i — forveksl IKKE et O45-kryds oppe på hovedvejen med L11 blind vej eller gule omkørselsskilte nede ved den parallelle sidevej! Hvis et skilt delvist dækker et vejnavn på hovedvejen (fx "...UMVEJ"), så følg den lige hovedvej ud mod venstre/højre på hele planen (Billede 1) for at læse det fulde vejnavn (fx "Tårsvej", "Skærumvej") i stedet for at genbruge en tilstødende sidevejs navn på alle O45-bomme.
-- ÅBENT VS. LUKKET KRYDS ("closedIntersections"): Hvis der kun står ÉN O45-bom på sidevejen før en hovedvej (fx på L.P. Houmøllers Vej før Gærumvej, eller på Rimmensgade før Rådhus Allé), er hovedvejen ÅBEN og skal IKKE i "closedIntersections". Hvis der derimod står TO O45-bomme i vinkel/på flere sider af selve krydset (fx både på tværvejen Elias Andersens Vej OG på L.P. Houmøllers Vej ved/syd for krydset), er SELVE KRYDSET spærret — skriv da krydset i "closedIntersections"!
-- RUNDT VEJARBEJDER-IKON & NT-OMLÆGNINGSKORT (NT-logo / MapCentia):
-  * Et rundt hvidt skilt med sort cirkel og en sort figur der graver med en skovl (ofte sammen med 1-2 rød/hvide O45-spærrebomme direkte på vejen) markerer PRÆCIS hvor spærringen/vejarbejdet er!
-  * Små grå tal-skjolde på kortet (fx [158], [200], [81]) og tal forrest i filnavnet (fx "158 Jyllandsvej.pdf", "81_Thomas Morilds Vej.pdf") er BUSRUTENUMRE — de må ALDRIG bruges som husnummer!
-  * Den mørkegrå/sorte streg er busrutens normale rute, og den røde stiplede streg er omkørslen. Spærrebommene og vejarbejder-ikonet sidder direkte på den spærrede strækning af den mørkegrå rute-streg.
-  * Pas særligt på PARALLELLE HOVEDVEJE (fx Mariagervej ved siden af Jyllandsvej): Tjek nøje hvilken af de parallelle veje den mørkegrå streg + spærrebommene faktisk ligger på (sammenhold vejnavnet langs den grå streg, omkørslen, søer/bassiner/kvarternavne og filnavnet — et vejnavn i filnavnet på et NT-kort er et stærkt hint til den spærrede vej, som du skal verificere visuelt mod kortet).
-  * Brug KUN husnumre i "closureLocations" hvis et husnummer rent faktisk står trykt på en bygning/parcel i selve kortet (aldrig busrutenumre eller gæt!). Hvis der ikke står husnumre ved O45-bommen, skriv i stedet de nærmeste RIGTIGE kryds eller nærmeste kvarter/stednavn langs selve den spærrede vej (fx "Jyllandsvej & Kirkedal, 9500 Hobro" eller "Jyllandsvej & Mariagervej, 9500 Hobro"). Skriv KUN "Vej A & Vej B" hvis Vej B faktisk møder eller ligger direkte ved den spærrede vej (aldrig en sidevej til en parallel hovedvej).
-- C21 / C22 (rød cirkel med hvid bjælke / indkørsel forbudt), N42/O44 eller røde tværstreger/markeringer hen over en vej (fx på Google Maps-omkørselskort) = fysisk SPÆRRET vej ("closedStreet" / "closedDescription").
-- RELATIV PLACERING PÅ LANDEVEJE ("relativeLocation"): Hvis spærringen (røde tværstreger, O45-bomme eller vejarbejder-ikon) ligger ude på en lang vej UDEN synligt husnummer og UDEN en navngivet sidevej lige ved spærringen (fx ved et vandløb/bro mellem to kryds):
-  * Opfind IKKE et falsk kryds eller husnummer i "closureLocations".
-  * Udfyld i stedet "relativeLocation": {"from": "nærmeste navngivne kryds i den ene ende (Vej A & Vej B, postnr by)", "to": "nærmeste navngivne kryds i den anden ende (Vej A & Vej C, postnr by)", "fraction": <målt tal mellem 0.05 og 0.95>, "sideRoadDir": "west"|"east"|"north"|"south"|null, "closureOffsetFromSideRoad": "north"|"south"|"east"|"west"|"at"|null}.
-  * Mål "fraction" NØJAGTIGT visuelt som pixel-forholdet langs vejen på oversigtskortet (Billede 1) fra "from" til spærringen delt med hele strækningen fra "from" til "to" (brug gerne omkørslens start- og slutkryds langs den spærrede vej).
-  * Kig nøje i nærbilledet (Billede 2) lige ved spærringen: Hvis en unavngiven sidevej/stikvej grener ud fra den spærrede vej lige ved/under/over spærringen, angiv hvilken retning sidevejen går i ("sideRoadDir": "west", "east", "north" eller "south"), og om spærringen ligger "north", "south", "east", "west" for eller "at" den sidevej ("closureOffsetFromSideRoad"). Ellers sæt begge til null. Hvis spærringen har et rigtigt navngivet kryds eller husnummer i "closureLocations", sæt "relativeLocation" til null.
-- L11 / L12 (blåt skilt med hvidt T og rød top) = BLIND VEJ ("blindVejInfo" — vejen er åben frem til spærringen).
-- O41 / gule skilte med sort pil eller gul linje = OMKØRSEL ("detourDescription") — må IKKE forveksles med selve spærringen.
-- LANDSBYER & POSTBYER ("locality"): Hvis vejarbejdet ligger i en landsby eller mindre by der deler postnummer med en større by (fx "Lendum" i postnummer "9870 Sindal"), SKAL du udfylde "locality": "Lendum" og ALTID medtage landsbynavnet i både "address" og "closureLocations" (fx "Søndergade & Kirkestræde, Lendum, 9870 Sindal") — skriv aldrig kun postbyen "9870 Sindal"! Læs desuden bogstaveringen på små/skrå gadenavne ekstra omhyggeligt (fx "Vaskerivej", "Skærumvej").
-- Sæt "address" til den vej, hvor skiltet/spærringen faktisk sidder + evt. landsby + postnr. og by (ikke automatisk hovedvejen fra titlen).`;
-
-const COPILOT_PROMPT = `Aflæs denne vejarbejds-skilteplan og svar KUN med en JSON-kodeblok i dette format (ingen ekstra forklaring):
-\`\`\`json
-{
-  "title": "projektnavn",
-  "locality": "landsby/bydel hvis forskellig fra postby (fx Lendum), ellers tom streng",
-  "address": "vejnavn + evt. husnr + evt. landsby + postnr + by",
-  "lat": null,
-  "lon": null,
-  "closureLocations": ["præcis adresse/husnr eller vejkryds (Vej A & Vej B, postnr by) ved hvert O45-skilt"],
-  "closedIntersections": ["kryds der selv er spærret af 2+ O45-bomme i vinkel (ellers tom liste [])"],
-  "betweenCrossStreets": ["nærmeste krydsende tværvej på den ene side af spærringen", "nærmeste krydsende tværvej på den anden side"],
-  "relativeLocation": null,
-  "signsFound": ["kort liste over hvilke skilte du ser og hvor"],
-  "closedStreet": "navn på spærret vej",
-  "closedDescription": "præcis strækning der er fysisk spærret (fra-til)",
-  "detourDescription": "gul omkørsel hvis vist, ellers tom streng",
-  "blindVejInfo": "hvor der er skiltet med blind vej"
-}
-\`\`\`
-${DANISH_SIGNS_GUIDE}
-VIGTIGT: "lat" og "lon" må KUN udfyldes hvis præcise GPS-koordinater står skrevet direkte på planen — ellers skal de være null.`;
-
 $('btn-copy-copilot-prompt').addEventListener('click', async () => {
   const extraInfo = $('extra-info-input')?.value.trim() || '';
-  const fullPrompt = [
-    COPILOT_PROMPT,
-    state.fileName ? `Filnavn: ${state.fileName}` : '',
-    extraInfo ? `Yderligere info: ${extraInfo}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const fullPrompt = buildCopilotPrompt({ fileName: state.fileName, extraInfo });
   await navigator.clipboard.writeText(fullPrompt);
   setStatus('Prompt kopieret! Indsæt den i M365 Copilot sammen med din skilteplan.');
 });
@@ -1953,12 +1967,17 @@ async function applyCopilotText(raw) {
     info = { title: 'M365 Copilot', lat: coords.lat, lon: coords.lon, closedDescription: txt.slice(0, 200) };
   }
   state.aiInfo = info;
+  state.groundWarning = info?.confidence === 'low' ? 'Lav sikkerhed i Copilot-svaret — kontrollér placeringen på kortet' : '';
   const locatedVia = await locateFromAiInfo(info);
-  renderAiBox(info, '💼 M365 Copilot', locatedVia);
+  state.closureSource = 'copilot';
+  state.closureConfirmed = false;
+  updateClosureConfirmUI();
+  renderAiBox(info, '💼 M365 Copilot', locatedVia, state.groundWarning);
   setStatus(
     locatedVia
-      ? `Copilot-svar indlæst — punkt sat via ${locatedVia}. Tegn evt. den spærrede strækning på kortet og klik "Tjek busruter".`
-      : 'Copilot-svar indlæst, men adressen kunne ikke findes på kortet. Tegn strækningen direkte på kortet.'
+      ? `Copilot-svar indlæst — punkt sat via ${locatedVia}. Kontrollér og bekræft den røde strækning i Trin 2 før rutetjek.`
+      : 'Copilot-svar indlæst, men adressen kunne ikke findes på kortet. Tegn strækningen direkte på kortet.',
+    !locatedVia
   );
 }
 
@@ -1967,56 +1986,11 @@ $('copilot-paste-input').addEventListener('paste', () => {
   setTimeout(() => applyCopilotText($('copilot-paste-input').value), 50);
 });
 
-let cachedFlashModels = null;
-
-async function listGeminiFlashModels(apiKey) {
-  if (cachedFlashModels) return cachedFlashModels;
-  const fallback = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
-    if (!resp.ok) return fallback;
-    const data = await resp.json();
-    const candidates = (data.models || [])
-      .filter(
-        (m) =>
-          Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.includes('generateContent') &&
-          /gemini/i.test(m.name) &&
-          /flash/i.test(m.name) &&
-          !/image|tts|audio|live|thinking|omni/i.test(m.name)
-      )
-      .map((m) => m.name.replace(/^models\//, ''));
-    // Prefer numbered stable models first, then -latest, then preview/exp, then lite
-    candidates.sort((a, b) => {
-      const rank = (s) => (/lite/i.test(s) ? 3 : /preview|exp/i.test(s) ? 2 : /latest/i.test(s) ? 1 : 0);
-      const rDiff = rank(a) - rank(b);
-      if (rDiff !== 0) return rDiff;
-      return b.localeCompare(a);
-    });
-    cachedFlashModels = [...new Set([...candidates, ...fallback])];
-    return cachedFlashModels;
-  } catch {
-    return fallback;
-  }
-}
-
 async function callGeminiDirect(apiKey, imageBase64, mimeType, extractedText, onProgress, cropBase64 = null, cropMime = 'image/jpeg') {
-  const cropHint = cropBase64
-    ? '\n- VIGTIGT OM BILLEDE 1 + BILLEDE 2 (HØJOPLØSELIGT NÆRBILLEDE): Billede 2 er et skarpt zoom-udsnit af arbejdsområdet. Brug BILLEDE 2 til nøjagtigt at aflæse O45-skilte, pilene og vejnavnene — men tjek ALTID også BILLEDE 1 (hele planen) for yderligere O45-skilte længere oppe/nede ad vejen, som evt. blev skåret af i nærbilledet, så ALLE spærrings-ender kommer med i "closureLocations".'
-    : '';
-  const prompt = `Du analyserer en dansk vejarbejds-skilteplan. Udtræk som ren JSON:
-{"title":"","locality":"","address":"","lat":null,"lon":null,"closureLocations":[],"closedIntersections":[],"betweenCrossStreets":[],"relativeLocation":null,"signsFound":[],"closedStreet":"","closedDescription":"","detourDescription":"","blindVejInfo":""}
-${DANISH_SIGNS_GUIDE}
-VIGTIGT:
-- Start med at tælle ALLE rød/hvide O45-spærrebomme (både vandrette og lodrette — også dem lige under en gul F14-pil eller ved et vejnummer som [585]!), C21-skilte og runde sort/hvide vejarbejder-ikoner (figur med skovl, fx på NT-kort). Hvis en hovedvej ved en O45-bom kun viser et vejnummer (fx 585) i nærbilledet, så find vejens rigtige navn (fx Gærumvej) på billede 1 (hele planen).
-- List konkrete skilte og præcis hvor de sidder i "signsFound" (fx "O45 ved L.P. Houmøllers Vej/Gærumvej", "O45 ved Niels Hjørnes Vej", "2x O45 i krydset Elias Andersens Vej").
-- Skriv placeringen af hvert O45-skilt / vejarbejder-ikon i "closureLocations" som en REN søgbar adresse eller et rent RIGTIGT kryds — fx "Rimmensgade 20, 9900 Frederikshavn" eller "L.P. Houmøllers Vej & Gærumvej, 9900 Frederikshavn". Skriv ALDRIG ord som "ud for", "ca.", "omkring", intervaller som "nr. 20-25", eller opfundne kryds der ikke mødes på kortet.
-- Hvis 2+ O45-bomme står i vinkel omkring selve et kryds (så tværvejen også spærres i krydset), skriv da det kryds i "closedIntersections" (ellers lad "closedIntersections" være []).
-- Lad IKKE projektets titel bestemme "closedStreet" eller "address" — brug kun titlen til by og postnummer, og sæt "closedStreet"/"address" ud fra hvor O45-skiltene faktisk sidder.
-- "lat" og "lon" MÅ KUN udfyldes hvis præcise GPS-koordinater (WGS84, fx 56.xxxx, 9.xxxx) står skrevet direkte på planen eller i teksten. Ellers SKAL "lat" og "lon" være null!${cropHint}
-${extractedText ? `PDF-tekst:\n${extractedText.slice(0, 2500)}` : ''}`;
+  const prompt = buildAnalyzePlanPrompt({
+    hasCrop: Boolean(cropBase64),
+    extractedText: extractedText || '',
+  });
   const parts = [
     { text: prompt },
     { inline_data: { mime_type: mimeType, data: imageBase64 } },
@@ -2024,50 +1998,7 @@ ${extractedText ? `PDF-tekst:\n${extractedText.slice(0, 2500)}` : ''}`;
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
-  const bodyStr = JSON.stringify({
-    contents: [{ parts }],
-    generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-  });
-
-  const tryModel = async (version, model) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    try {
-      return await fetch(
-        `https://generativelanguage.googleapis.com/${version}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body: bodyStr, signal: controller.signal }
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const models = await listGeminiFlashModels(apiKey);
-  let lastError = 'Ingen tilgængelig Gemini Flash-model fundet.';
-  for (const model of models.slice(0, 6)) {
-    if (onProgress) onProgress(model);
-    let resp;
-    try {
-      resp = await tryModel('v1beta', model);
-    } catch (err) {
-      lastError = err.name === 'AbortError' ? `Timeout efter 25s (${model})` : err.message;
-      continue;
-    }
-    if (resp.ok) {
-      const data = await resp.json();
-      return JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
-    }
-    let detail = `HTTP ${resp.status} (${model})`;
-    try {
-      const errData = await resp.json();
-      if (errData?.error?.message) detail += `: ${errData.error.message}`;
-    } catch {}
-    lastError = detail;
-    if (![404, 429, 500, 503].includes(resp.status)) {
-      throw new Error(detail);
-    }
-  }
-  throw new Error(lastError);
+  return callGeminiGenerate({ apiKey, parts, onProgress, timeoutMs: 28000, maxModels: 6 });
 }
 
 // =========================================================================
@@ -2508,63 +2439,6 @@ async function buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets
     junctions: graph.junctions,
     ways: graph.ways,
   };
-}
-
-function buildVisualGroundPrompt(hasCrop, info, junctions = []) {
-  const planDesc = hasCrop
-    ? 'BILLEDE 1 er hele skilteplanen og BILLEDE 2 er et skarpt nærbillede af spærringen.'
-    : 'BILLEDE 1 er skilteplanen.';
-  const hintParts = [];
-  if (info?.closedStreet) hintParts.push(`Foreløbig vej: ${info.closedStreet}`);
-  if (info?.closedDescription) hintParts.push(`Foreløbig beskrivelse: ${info.closedDescription}`);
-  const hintLine = hintParts.length ? `\nKontekst fra trin 1: ${hintParts.join(' | ')}` : '';
-  const junctionBlock = junctions.length
-    ? `\nNUMMEREREDE VEJKRYDS PÅ OPENSTREETMAP-KORTET (mørkeblå nummererede cirkler):\n${junctions
-        .map((j) => `#${j.id}: ${j.names.join(' & ') || 'Vejkryds'}${j.isRoundabout ? ' (rundkørsel)' : ''}`)
-        .join('\n')}\n`
-    : '';
-  return `Du sammenligner to kort over det SAMME område i Danmark:
-- ${planDesc}
-- DET SIDSTE BILLEDE er et skarpt OpenStreetMap-kort over samme område med et blåt koordinatgitter (X: 0..1000 venstre→højre, Y: 0..1000 top→bund)${junctions.length ? ' samt nummererede mørkeblå cirkler (#1, #2, ...) på hvert vejkryds' : ''}.
-${junctionBlock}
-OPGAVE:
-1. Tjek om skilteplanen og OpenStreetMap-kortet viser samme område ("mapMatches": true/false).
-2. Find HVER ENESTE fysiske spærring på skilteplanen: rød/hvide O45-spærrebomme (også små bomme med gule lys/prikker eller C21-skilte i den fjerne ende af hovedgaden — tjek NØJE i nærbilledet Billede 2 ved rundkørsler og ved siden af gule omkørselspile, så en lille rød/hvid O45-bom på hovedgaden IKKE forveksles med et rent omkørselsskilt!), røde afspærringsstreger hen over en vej, eller rundt sort/hvidt vejarbejder-ikon (på NT-kort sidder spærringen på den mørkegrå busrute-streg, IKKE på den røde stiplede omkørsel!).
-   - IGNORÉR blå L11/L12 "blind vej"-skilte og gule/grønne/røde stiplede omkørsler (fx gule O41/F14-skilte ude på sideveje som Bredgade/Aagade/Skolevej/Kattedamsvej) — de markerer IKKE selve spærringen!
-3. Tjek om SAMTLIGE fysiske O45-spærrebomme (IKKE gule omkørselsskilte!) ligger synligt inden for OpenStreetMap-kortet:
-   - KUN hvis en fysisk rød/hvid O45-bom ligger uden for kanten af OpenStreetMap-kortet, sæt "needsWiderMap": true og "shiftDirection" ("north"|"south"|"east"|"west"|"northeast"|"northwest"|"southeast"|"southwest"); ellers ALTID "needsWiderMap": false og "shiftDirection": null.
-4. Match hver O45-bom / spærring NØJAGTIGT over på OpenStreetMap-kortet (sammenlign husnumre, bygninger, rundkørsler, sideveje, søer, kirker og krydsnumre) og aflæs dens nøjagtige (x, y) i 0..1000 i "o45Markers".
-5. Angiv alle fysisk SPÆRREDE vejstrækninger i "closedSegments":
-   - INGEN FALSKE BAGVEJS-LØKKER: Forbind ALDRIG to sidevejs-bomme (fx en bom på Kattedamsvej lige øst for Østergade og en bom på Torveallé lige øst for Østergade) ad en parallel bagvej/sidegade (fx Torveallé eller Mortensgade), medmindre der faktisk er spærret langs selve bagvejen! En O45-bom lige ved en sidevejs udmunding i den spærrede hovedgade spærrer kun selve indkørslen (en kort sidegren på 15-35 m fra hovedgadekrydset), IKKE hele sidevejen rundt til næste vej. Forbind derimod HOVEDGADEN hele vejen fra nord-/vest-endens O45-bom til syd-/øst-endens O45-bom!
-   - VIGTIG REGEL OM "startNode" OG "endNode": Udfyld KUN "startNode" eller "endNode" med et kryds-ID (#), hvis O45-bommen for DEN ende faktisk står LIGE VED dét kryds (inden for ~25 m)!
-     * Hvis en O45-bom står MIDT PÅ VEJEN mellem to kryds (fx på en etape ud for et bestemt husnummer som nr. 20 eller nr. 32/36, langt fra nærmeste kryds), SKAL den ende have "startNode": null (eller "endNode": null), og dens præcise [x, y] aflæst fra husnumrene på OpenStreetMap-kortet SKAL stå i "points" (stræk ALDRIG stregen helt ud til et kryds hvor der kun er L11 blind vej!).
-     * Når en ende ER ved et kryds (#): sæt "startOpen": true (eller "endOpen": true) hvis selve krydset er ÅBENT for trafik/omkørsel (fx O45-bom lige før en åben hovedvej eller krydsende vej); sæt false hvis selve krydset er fysisk spærret.
-   - KORT SIDEGREN / SIDEVEJ TIL SPÆRRET HOVEDGADE:
-     * Hvis en O45-bom står ved et kryds et stykke inde ad en sidevej (fx på Viaduktvej ved Postvænget, vest for den spærrede hovedgade Østergade), skal hele sidevejsstykket forbindes SAMMENHÆNGENDE IND MOD den spærrede hovedgade (sæt "startNode" til sidevejskrydset med "startOpen": true hvis det ydre sidevejskryds er åbent, og "endNode" til krydset på hovedgaden med "endOpen": false fordi hovedgadekrydset ER spærret!) — peg ALDRIG stregen ud i den åbne retning væk fra hovedgaden!
-     * Sæt ALDRIG en spærret hovedgade op i 2 adskilte stykker omkring en spærret rundkørsel midt på hovedgaden — lad hovedgaden være ÉT samlet segment fra dens nord-/vest-ende til dens syd-/øst-ende lige gennem den spærrede rundkørsel!
-     * Hvis en O45-bom blot står lige ved selve udmundingen (0-12 m) af en åben sidevej ind mod en allerede spærret hovedgade/rundkørsel (fx på Torveallé lige ved rundkørslen, hvor busstoppet og resten af Torveallé er åbent), skal du IKKE tegne en lang 30-40 m arm ud ad den åbne sidevej! Tilføj kun en kort sidegren når O45-bommen faktisk står 15-40 m inde på sidevejen (fx Kammervej NORD for et kryds): sæt "startNode" til kryds-ID'et, "endNode": null, eksakt "roadName", "direction", "metersFromNode" og "points". Sæt "startOpen": false når hovedvejen/krydset ved startNode også er spærret, og "startOpen": true kun når hovedvejen ved startNode er åben.${hintLine}
-
-Svar KUN med ren JSON:
-{
-  "mapMatches": true,
-  "needsWiderMap": false,
-  "shiftDirection": null,
-  "o45Markers": [{"label": "præcist vejnavn/kryds fra OpenStreetMap-kortet", "x": 500, "y": 500}],
-  "closedSegments": [
-    {
-      "road": "vejnavn(e) fra OpenStreetMap-kortet",
-      "roadName": "eksakt navn på sidegren hvis sidegren, ellers tom streng",
-      "startNode": null,
-      "startOpen": false,
-      "endNode": null,
-      "endOpen": false,
-      "direction": null,
-      "metersFromNode": null,
-      "points": [[x1, y1], [x2, y2]]
-    }
-  ],
-  "notes": "kort forklaring af det visuelle match"
-}`;
 }
 
 function compassToVec(dir) {
@@ -3008,7 +2882,11 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
 async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
   const effCropBase64 = state.cropBase64 || state.autoCropBase64;
   const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
-  const prompt = buildVisualGroundPrompt(Boolean(effCropBase64), info, osmGrid.junctions);
+  const prompt = buildVisualGroundPrompt({
+    hasCrop: Boolean(effCropBase64),
+    info,
+    junctions: osmGrid.junctions,
+  });
   if (state.hasServerApi) {
     const resp = await fetch('/api/ground-plan', {
       method: 'POST',
@@ -3026,7 +2904,14 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
         prompt,
       }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try {
+        const err = await resp.json();
+        if (err?.error) msg = err.error;
+      } catch {}
+      throw new Error(msg);
+    }
     return await resp.json();
   }
 
@@ -3039,30 +2924,15 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
   }
   parts.push({ inline_data: { mime_type: osmGrid.mimeType, data: osmGrid.base64 } });
 
-  const bodyStr = JSON.stringify({
-    contents: [{ parts }],
-    generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+  return callGeminiGenerate({
+    apiKey,
+    parts,
+    onProgress: (model) => {
+      if (onProgress) onProgress(`🗺️ Finjusterer spærring mod OpenStreetMap (${model})...`);
+    },
+    timeoutMs: 28000,
+    maxModels: 4,
   });
-
-  const models = await listGeminiFlashModels(apiKey);
-  for (const model of models.slice(0, 4)) {
-    if (onProgress) onProgress(`🗺️ Finjusterer spærring mod OpenStreetMap (${model})...`);
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 25000);
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        { method: 'POST', headers: { 'content-type': 'application/json' }, body: bodyStr, signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (resp.ok) {
-        const data = await resp.json();
-        return JSON.parse(data.candidates?.[0]?.content?.parts?.[0]?.text || '{}');
-      }
-      if (![404, 429, 500, 503].includes(resp.status)) return null;
-    } catch {}
-  }
-  return null;
 }
 
 async function snapPointNearestRoadOSRM(pt) {
@@ -3242,7 +3112,7 @@ function healClosureSegments(validSegments, ways = []) {
 
 async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
   const cfg = pickOsmGridConfig();
-  if (!cfg) return null;
+  if (!cfg) return { ok: false, reason: 'strækningen er over 3,6 km' };
 
   // Compute center of Pass 1 closure (or marker center)
   let centerLat = state.lat;
@@ -3256,7 +3126,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
 
   const preferredStreets = extractPreferredStreets(info);
   let osmGrid = await buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets);
-  if (!osmGrid) return null;
+  if (!osmGrid) return { ok: false, reason: 'kunne ikke hente OpenStreetMap-kortfliser' };
 
   let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress);
 
@@ -3291,8 +3161,11 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
     }
   }
 
-  if (!ground || ground.mapMatches !== true || !Array.isArray(ground.closedSegments) || !ground.closedSegments.length) {
-    return null;
+  if (!ground || ground.mapMatches !== true) {
+    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert' };
+  }
+  if (!Array.isArray(ground.closedSegments) || !ground.closedSegments.length) {
+    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet' };
   }
 
   // Detect internal/shared junction nodes referenced by 2+ closed segments so we never carve artificial 14 m gaps into them
@@ -3319,7 +3192,9 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
     }
   }
 
-  if (!validSegments.length) return null;
+  if (!validSegments.length) {
+    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet' };
+  }
   validSegments = healClosureSegments(validSegments, osmGrid.ways);
   validSegments.sort((a, b) => b.len - a.len);
 
@@ -3344,9 +3219,11 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
   if (roadNames.length) info.closedStreet = roadNames.join(' + ');
 
   const markerCount = Array.isArray(ground.o45Markers) ? ground.o45Markers.length : 0;
-  return validSegments.length > 1
-    ? `OSM-kortmatch (${validSegments.length} spærrede strækninger${markerCount ? `, ${markerCount} O45-skilte` : ''})`
-    : `OSM-kortmatch (verificeret direkte på kort${markerCount ? `, ${markerCount} O45-skilte` : ''})`;
+  const label =
+    validSegments.length > 1
+      ? `OSM-kortmatch (${validSegments.length} spærrede strækninger${markerCount ? `, ${markerCount} O45-skilte` : ''})`
+      : `OSM-kortmatch (verificeret direkte på kort${markerCount ? `, ${markerCount} O45-skilte` : ''})`;
+  return { ok: true, label };
 }
 
 // Drag & drop events
@@ -3424,7 +3301,11 @@ $('btn-clear-file').addEventListener('click', (e) => {
   state.closurePts = [];
   state.extraClosureSegments = [];
   state.detourPts = [];
+  state.closureSource = 'manual';
+  state.closureConfirmed = true;
+  state.groundWarning = '';
   redrawUserLines();
+  updateClosureConfirmUI();
 });
 
 // High-res Zoom/Crop modal for accurate sign & arrow reading
@@ -3555,257 +3436,12 @@ $('btn-apply-crop').addEventListener('click', async () => {
   }
 });
 
-// Direct browser HAFAS fallback (for GitHub Pages)
-async function callHafasDirect(svcReqL) {
-  const resp = await fetch('https://www.rejseplan.dk/gate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      id: `vejarb_${Date.now().toString(36)}`,
-      ver: '1.96',
-      lang: 'da',
-      auth: { type: 'AID', aid: 'nextgen' },
-      client: { id: 'HAFAS', type: 'WEB', name: 'Rejseplan', l: 'vs_webapp' },
-      svcReqL,
-    }),
-  });
-  if (!resp.ok) throw new Error(`Rejseplanen HTTP ${resp.status}`);
-  return resp.json();
-}
-
-function decodePoly(str) {
-  let index = 0, lat = 0, lng = 0;
-  const coords = [];
-  while (index < str.length) {
-    let b, shift = 0, result = 0;
-    do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
-    lat += result & 1 ? ~(result >> 1) : result >> 1;
-    shift = 0; result = 0;
-    do { b = str.charCodeAt(index++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
-    lng += result & 1 ? ~(result >> 1) : result >> 1;
-    coords.push([lat / 1e5, lng / 1e5]);
-  }
-  return coords;
-}
-
-function toMetersXY(lat, lon, refLat) {
-  const ky = 111320;
-  const kx = 111320 * Math.cos((refLat * Math.PI) / 180);
-  return [lon * kx, lat * ky];
-}
-
-function distPointToSegM(p, a, b, refLat) {
-  const [px, py] = toMetersXY(p[0], p[1], refLat);
-  const [ax, ay] = toMetersXY(a[0], a[1], refLat);
-  const [bx, by] = toMetersXY(b[0], b[1], refLat);
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-function segsIntersect(a, b, c, d, refLat) {
-  const [ax, ay] = toMetersXY(a[0], a[1], refLat);
-  const [bx, by] = toMetersXY(b[0], b[1], refLat);
-  const [cx, cy] = toMetersXY(c[0], c[1], refLat);
-  const [dx, dy] = toMetersXY(d[0], d[1], refLat);
-  const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
-    (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
-  return (
-    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
-    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
-  );
-}
-
-function minDistToTarget(polyA, targetPts, refLat) {
-  const polyB = targetPts.length ? targetPts : [[state.lat, state.lon]];
-  if (!polyA.length || !polyB.length) return Infinity;
-  let minD = Infinity;
-  for (let i = 0; i < polyA.length; i++) {
-    for (let j = 0; j < polyB.length - 1; j++) {
-      const d = distPointToSegM(polyA[i], polyB[j], polyB[j + 1], refLat);
-      if (d < minD) minD = d;
-    }
-    if (polyB.length === 1) {
-      const [px, py] = toMetersXY(polyA[i][0], polyA[i][1], refLat);
-      const [qx, qy] = toMetersXY(polyB[0][0], polyB[0][1], refLat);
-      const d = Math.hypot(px - qx, py - qy);
-      if (d < minD) minD = d;
-    }
-  }
-  for (let j = 0; j < polyB.length; j++) {
-    for (let i = 0; i < polyA.length - 1; i++) {
-      const d = distPointToSegM(polyB[j], polyA[i], polyA[i + 1], refLat);
-      if (d < minD) minD = d;
-    }
-  }
-  for (let i = 0; i < polyA.length - 1; i++) {
-    for (let j = 0; j < polyB.length - 1; j++) {
-      if (segsIntersect(polyA[i], polyA[i + 1], polyB[j], polyB[j + 1], refLat)) {
-        return 0;
-      }
-    }
-  }
-  return Math.round(minD);
-}
-
-function isSparsePoly(poly, refLat) {
-  if (poly.length < 2) return false;
-  let totalM = 0;
-  for (let i = 0; i < poly.length - 1; i++) {
-    const [ax, ay] = toMetersXY(poly[i][0], poly[i][1], refLat);
-    const [bx, by] = toMetersXY(poly[i + 1][0], poly[i + 1][1], refLat);
-    totalM += Math.hypot(bx - ax, by - ay);
-  }
-  return totalM / (poly.length - 1) > 250;
-}
-
-async function snapPolyToRoads(poly) {
-  if (poly.length < 2) return poly;
-  const dedup = poly.filter((p, idx) => idx === 0 || Math.hypot(p[0] - poly[idx - 1][0], p[1] - poly[idx - 1][1]) > 0.0001);
-  if (dedup.length < 2) return poly;
-  const step = Math.max(1, Math.ceil(dedup.length / 25));
-  const sampled = dedup.filter((_, i) => i % step === 0 || i === dedup.length - 1);
-  const coordsStr = sampled.map(([lt, ln]) => `${ln.toFixed(6)},${lt.toFixed(6)}`).join(';');
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=full&geometries=geojson`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return poly;
-    const data = await res.json();
-    const coords = data.routes?.[0]?.geometry?.coordinates;
-    if (Array.isArray(coords) && coords.length > poly.length) {
-      return coords.map(([ln, lt]) => [lt, ln]);
-    }
-  } catch {}
-  return poly;
-}
-
-function getDefaultCheckDates() {
-  const now = new Date();
-  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if ((base.getMonth() === 11 && base.getDate() >= 19) || base.getMonth() === 6) {
-    base.setFullYear(base.getMonth() === 11 ? base.getFullYear() + 1 : base.getFullYear());
-    base.setMonth(base.getMonth() === 11 ? 0 : 7);
-    base.setDate(11);
-  }
-  const diffToMon = (1 - base.getDay() + 7) % 7 || 7;
-  base.setDate(base.getDate() + diffToMon);
-  const fmt = (d) =>
-    `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  const days = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    days.push(fmt(d));
-  }
-  return days;
-}
-
-async function callHafasBatched(reqs, batchSize = 30) {
-  const allRes = [];
-  for (let i = 0; i < reqs.length; i += batchSize) {
-    const chunk = reqs.slice(i, i + batchSize);
-    const data = await callHafasDirect(chunk);
-    allRes.push(...(data.svcResL || []));
-  }
-  return allRes;
-}
-
-async function checkRoutesDirect({ lat, lon, radius, closedSegment, extraClosedSegments = [], detourSegments }) {
-  const locData = await callHafasDirect([
-    {
-      meth: 'LocGeoPos',
-      req: { ring: { cCrd: { x: Math.round(lon * 1e6), y: Math.round(lat * 1e6) }, maxDist: radius }, getStops: true, getPOIs: false, maxLoc: 25 },
-      id: '0',
-    },
-  ]);
-  const stops = (locData.svcResL?.[0]?.res?.locL || [])
-    .filter((s) => s && s.extId)
-    .map((s) => ({ name: s.name, extId: s.extId, lat: s.crd.y / 1e6, lon: s.crd.x / 1e6, dist: s.dist }));
-  if (!stops.length) return { stops: [], routes: [] };
-
-  const dates = getDefaultCheckDates();
-  const targetStops = stops.slice(0, 12);
-  const stbReqs = [];
-  for (const d of dates) {
-    for (const s of targetStops) {
-      stbReqs.push({ meth: 'StationBoard', req: { stbLoc: { extId: s.extId }, type: 'DEP', date: d, time: '053000', dur: 1140, maxJny: 100 }, id: `${d}_${s.extId}` });
-    }
-  }
-  const stbResL = await callHafasBatched(stbReqs);
-  const routeMap = new Map();
-  stbResL.forEach((res, idx) => {
-    const [, stopExtId] = stbReqs[idx].id.split('_');
-    const stopObj = targetStops.find((s) => s.extId === stopExtId);
-    const prods = res.res?.common?.prodL || [];
-    for (const j of res.res?.jnyL || []) {
-      const p = prods[j.prodX] || {};
-      const key = `${(p.name || 'Ukendt').trim()}|||${(j.dirTxt || '').trim()}`;
-      if (!routeMap.has(key)) {
-        routeMap.set(key, { lineName: (p.name || 'Ukendt').trim(), dirTxt: (j.dirTxt || '').trim(), sampleJid: j.jid, departures: new Map() });
-      }
-      if (stopObj && j.stbStop?.dTimeS) {
-        const entry = routeMap.get(key);
-        if (!entry.departures.has(stopObj.name)) entry.departures.set(stopObj.name, new Set());
-        const t = j.stbStop.dTimeS;
-        entry.departures.get(stopObj.name).add(`${t.slice(0, 2)}:${t.slice(2, 4)}`);
-      }
-    }
-  });
-  const entries = [...routeMap.values()];
-  const jnyData = entries.length
-    ? await callHafasDirect(entries.map((r, i) => ({ meth: 'JourneyDetails', req: { jid: r.sampleJid, getPolyline: true }, id: String(i) })))
-    : { svcResL: [] };
-
-  const allClosurePolys = [
-    ...(closedSegment.length >= 2 ? [closedSegment] : []),
-    ...(Array.isArray(extraClosedSegments) ? extraClosedSegments.filter((s) => Array.isArray(s) && s.length >= 2) : []),
-  ];
-  const hasClosureLine = allClosurePolys.length > 0;
-  const preparedClosures = hasClosureLine
-    ? allClosurePolys.map((seg) => {
-        const len = polyLengthM(seg, lat);
-        const inset = len >= 35 ? 10 : len >= 30 ? 6 : 0;
-        const core = inset > 0 ? trimPolyEnd(trimPolyEnd(seg, inset, false, lat), inset, true, lat) : seg;
-        return { full: seg, core };
-      })
-    : [{ full: closedSegment, core: closedSegment }];
-
-  const routes = await Promise.all(
-    (jnyData.svcResL || []).map(async (res, i) => {
-      const r = entries[i];
-      const locs = res.res?.common?.locL || [];
-      const enc = res.res?.common?.polyL?.[0]?.crdEncYX;
-      const fullPoly = enc ? decodePoly(enc) : [];
-      const nearPoly = fullPoly.filter(([lt, ln]) => Math.hypot(...toMetersXY(lt - lat, ln - lon, lat)) < 6000);
-      const snappedNear = isSparsePoly(nearPoly, lat) ? await snapPolyToRoads(nearPoly) : nearPoly;
-      const localPoly = snappedNear.filter(([lt, ln]) => Math.hypot(...toMetersXY(lt - lat, ln - lon, lat)) < 4200);
-      const polyForCheck = snappedNear.length ? snappedNear : fullPoly;
-      const minDistClosure = Math.min(...preparedClosures.map((c) => minDistToTarget(polyForCheck, c.full, lat)));
-      const minDistCore = Math.min(...preparedClosures.map((c) => minDistToTarget(polyForCheck, c.core, lat)));
-      const minDistDetour = detourSegments.length ? minDistToTarget(polyForCheck, detourSegments[0], lat) : null;
-      const isDirect = hasClosureLine ? minDistCore <= 18 : minDistClosure <= 25;
-      const impact = isDirect ? 'direct' : minDistClosure <= 220 || (minDistDetour !== null && minDistDetour <= 45) ? 'indirect' : 'unaffected';
-      const stopNames = (res.res?.journey?.stopL || []).map((s) => locs[s.locX]?.name).filter(Boolean);
-      const depObj = {};
-      for (const [k, v] of r.departures) depObj[k] = [...v].sort();
-      return { lineName: r.lineName, dirTxt: r.dirTxt, impact, minDistClosure, minDistDetour, contextStops: stopNames.slice(0, 8), departures: depObj, localPoly };
-    })
-  );
-  const order = { direct: 0, indirect: 1, unaffected: 2 };
-  routes.sort((a, b) => order[a.impact] - order[b.impact] || a.minDistClosure - b.minDistClosure);
-  return { stops, routes };
-}
-
-// Run check
+// Run check (uses shared-routes.js directly on GitHub Pages or via local server.js)
 $('btn-check').addEventListener('click', async () => {
+  if (!state.closureConfirmed) {
+    setStatus('Bekræft venligst den røde spærring på kortet i Trin 2 først.', true);
+    return;
+  }
   setDrawMode(null);
   const btn = $('btn-check');
   const statusEl = $('status-msg');
@@ -3813,7 +3449,7 @@ $('btn-check').addEventListener('click', async () => {
   btn.disabled = true;
   btn.classList.add('is-loading');
   btn.textContent = 'Tjekker busruter mod Rejseplanen...';
-  setStatus('Henter stoppesteder, skoledags-afgange og rutegeometri fra Rejseplanen...');
+  setStatus('Henter stoppesteder, rutevarianter (inkl. skolebusser) og geometri fra Rejseplanen...');
   statusEl.classList.add('is-loading');
 
   try {
@@ -3836,19 +3472,19 @@ $('btn-check').addEventListener('click', async () => {
       data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Fejl ved rutetjek');
     } else {
-      data = await checkRoutesDirect(payload);
+      data = await checkRoutesShared(payload);
     }
 
     state.lastResult = data;
     renderResults(data);
-    setStatus(`Tjek fuldført: ${data.stops.length} stoppesteder og ${data.routes.length} ruter/retninger analyseret.`);
+    setStatus(`Tjek fuldført: ${data.stops.length} stoppesteder og ${data.routes.length} ruter/varianter analyseret.`);
   } catch (err) {
     setStatus(`Fejl: ${err.message}`, true);
   } finally {
-    btn.disabled = false;
     btn.classList.remove('is-loading');
     btn.textContent = origLabel;
     statusEl.classList.remove('is-loading');
+    updateClosureConfirmUI();
   }
 });
 
@@ -3866,18 +3502,22 @@ function renderResults(data) {
       weight: 2,
     })
       .addTo(layerStops)
-      .bindPopup(`<b>${s.name}</b><br/>Afstand: ${s.dist} m`);
+      .bindPopup(`<b>${escapeHtml(s.name)}</b><br/>Afstand: ${escapeHtml(s.dist)} m`);
   });
 
   const colors = { direct: '#9333ea', indirect: '#d97706', unaffected: '#15803d' };
   const labels = { direct: 'Direkte berørt', indirect: 'Indirekte / nærhed', unaffected: 'Ikke berørt' };
+  const formatRoutePopup = (r) => {
+    const varTxt = r.variantLabel ? ` (${escapeHtml(r.variantLabel)})` : '';
+    return `<b>${escapeHtml(r.lineName)}</b> → ${escapeHtml(r.dirTxt)}${varTxt}<br/>Status: ${escapeHtml(labels[r.impact])} (${escapeHtml(r.minDistClosure)} m)`;
+  };
 
   const routeLayers = [];
   const quickChips = [];
   const routeItems = new Map();
   let selectedRoute = null;
 
-  function applyRouteHighlight(targetRoute, fitMap = true) {
+  function applyRouteHighlight(targetRoute) {
     layerRouteHighlight.clearLayers();
     if (selectedRoute === targetRoute) {
       selectedRoute = null;
@@ -3920,11 +3560,8 @@ function renderResults(data) {
           opacity: 1,
         })
           .addTo(layerRouteHighlight)
-          .bindPopup(
-            `<b>${entry.route.lineName}</b> → ${entry.route.dirTxt}<br/>Status: ${labels[entry.route.impact]} (${entry.route.minDistClosure} m)`,
-            { autoPan: false }
-          );
-        topPoly.on('click', () => applyRouteHighlight(entry.route, false));
+          .bindPopup(formatRoutePopup(entry.route), { autoPan: false });
+        topPoly.on('click', () => applyRouteHighlight(entry.route));
         const viewCenter = map.getCenter();
         let popupLatLng = entry.route.localPoly[0];
         let bestD = Infinity;
@@ -3951,8 +3588,8 @@ function renderResults(data) {
         opacity: r.impact === 'unaffected' ? 0.45 : 0.85,
       })
         .addTo(layerRoutes)
-        .bindPopup(`<b>${r.lineName}</b> → ${r.dirTxt}<br/>Status: ${labels[r.impact]} (${r.minDistClosure} m)`);
-      poly.on('click', () => applyRouteHighlight(r, false));
+        .bindPopup(formatRoutePopup(r));
+      poly.on('click', () => applyRouteHighlight(r));
       routeLayers.push({ route: r, poly, item: null });
     }
   });
@@ -4011,7 +3648,7 @@ function renderResults(data) {
           const targetRoute = matchingRoutes[0];
           const layerMatch = routeLayers.find((x) => x.route === targetRoute);
           if (layerMatch) {
-            applyRouteHighlight(targetRoute, false);
+            applyRouteHighlight(targetRoute);
           }
         });
         quickChips.push({ chip, impact: key, lineName });
@@ -4034,22 +3671,28 @@ function renderResults(data) {
     const item = document.createElement('div');
     item.className = `route-item ${r.impact}`;
     const depsHtml = Object.entries(r.departures || {})
-      .map(([stop, times]) => `<div><b>${stop}:</b> ${times.slice(0, 10).join(', ')}${times.length > 10 ? ' …' : ''}</div>`)
+      .map(
+        ([stop, times]) =>
+          `<div><b>${escapeHtml(stop)}:</b> ${escapeHtml(times.slice(0, 10).join(', '))}${times.length > 10 ? ' …' : ''}</div>`
+      )
       .join('');
+    const variantBadge = r.variantLabel
+      ? `<span class="route-variant-tag">${escapeHtml(r.variantLabel)}</span>`
+      : '';
 
     item.innerHTML = `
       <div class="route-top">
-        <span class="route-name">${r.lineName} → ${r.dirTxt}</span>
-        <span class="badge ${r.impact}">${labels[r.impact]} (${r.minDistClosure} m)</span>
+        <span class="route-name">${escapeHtml(r.lineName)} → ${escapeHtml(r.dirTxt)}${variantBadge}</span>
+        <span class="badge ${escapeHtml(r.impact)}">${escapeHtml(labels[r.impact])} (${escapeHtml(r.minDistClosure)} m)</span>
       </div>
-      <div class="route-stops">${r.contextStops.join(' → ')}</div>
+      <div class="route-stops">${escapeHtml((r.contextStops || []).join(' → '))}</div>
       ${depsHtml ? `<div class="route-deps">${depsHtml}</div>` : ''}
     `;
     routeItems.set(r, item);
     const match = routeLayers.find((x) => x.route === r);
     if (match) match.item = item;
     item.addEventListener('click', () => {
-      if (match) applyRouteHighlight(r, true);
+      if (match) applyRouteHighlight(r);
     });
     list.appendChild(item);
   });
@@ -4071,9 +3714,10 @@ $('btn-copy-report').addEventListener('click', async () => {
     state.aiInfo?.closedDescription ? `Spærring: ${state.aiInfo.closedDescription}` : '',
     extraInfo ? `Yderligere info: ${extraInfo}` : '',
     '',
-    ...state.lastResult.routes.map(
-      (r) => `- [${labels[r.impact]}] ${r.lineName} → ${r.dirTxt} (afstand: ${r.minDistClosure} m)`
-    ),
+    ...state.lastResult.routes.map((r) => {
+      const varTxt = r.variantLabel ? ` [${r.variantLabel}]` : '';
+      return `- [${labels[r.impact]}] ${r.lineName} → ${r.dirTxt}${varTxt} (afstand: ${r.minDistClosure} m)`;
+    }),
   ].filter((x) => x !== null);
   await navigator.clipboard.writeText(lines.join('\n'));
   setStatus('Rapport kopieret til udklipsholder.');

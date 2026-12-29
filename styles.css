@@ -687,6 +687,74 @@ textarea {
   font-size: 0.79rem;
 }
 
+.closure-confirm-box {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid light-dark(#93c5fd, #3b82f6);
+  background: light-dark(#eff6ff, rgba(37, 99, 235, 0.14));
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.closure-confirm-box.is-warning {
+  border-color: var(--yellow-border);
+  background: var(--yellow-bg);
+}
+
+.closure-confirm-box.is-confirmed {
+  border-color: var(--green-border);
+  background: var(--green-bg);
+}
+
+.closure-confirm-status {
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.closure-confirm-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.closure-confirm-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ai-warning-banner {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--yellow-bg);
+  border: 1px solid var(--yellow-border);
+  color: var(--yellow);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.route-variant-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  vertical-align: middle;
+}
+
 /* Buttons */
 .btn {
   border: 1px solid transparent;
@@ -711,7 +779,10 @@ textarea {
   background: var(--primary-hover);
 }
 .btn-primary:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.btn-primary.is-loading:disabled {
   cursor: wait;
 }
 
