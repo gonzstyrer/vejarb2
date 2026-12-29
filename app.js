@@ -6,7 +6,7 @@ import {
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
-} from './shared-ai.js?v=20261229e';
+} from './shared-ai.js?v=20261229f';
 import {
   toMetersXY,
   polyLengthM,

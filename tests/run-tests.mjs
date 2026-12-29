@@ -165,7 +165,9 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(pc.includes('plan.pdf') && pc.includes(DANISH_SIGNS_GUIDE.slice(0, 40)));
   const sharedSrc = fs.readFileSync(path.join(ROOT, 'shared-ai.js'), 'utf8');
   assert.ok(sharedSrc.includes('temperature: 0'), 'shared-ai.js skal bruge temperature: 0');
-  assert.ok(sharedSrc.includes('gemini-2.5-pro'), 'shared-ai.js skal understøtte Pro-modeller');
+  assert.ok(sharedSrc.includes('gemini-pro-latest'), 'shared-ai.js skal understøtte Pro-modeller');
+  assert.ok(sharedSrc.includes('unavailableModels'), 'shared-ai.js skal huske og springe 404-modeller over');
+  assert.ok(!sharedSrc.includes('gemini-2.5-flash'), 'shared-ai.js må ikke have udgåede 2.5-flash fallbacks');
 });
 
 console.log('\n=== 4. Geometri-enhedstests (shared-routes.js) ===');
