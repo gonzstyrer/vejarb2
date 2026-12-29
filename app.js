@@ -16,6 +16,8 @@ import {
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const AI_MODE_STORAGE = 'vejarb_ai_mode';
+const CORRECTIONS_STORAGE = 'vejarb_saved_corrections';
+const MAX_SAVED_CORRECTIONS = 100;
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
 
@@ -33,12 +35,17 @@ const state = {
   lat: 56.691532,
   lon: 9.920588,
   drawMode: null, // 'closure' | 'detour' | null
+  drawingExtraIdx: -1,
   closurePts: [],
   extraClosureSegments: [],
   detourPts: [],
   closureSource: 'manual', // 'manual' | 'ai-osm' | 'ai-coarse' | 'copilot'
   closureConfirmed: true,
   groundWarning: '',
+  aiBaseline: null,
+  aiCorrectionDirty: false,
+  aiCorrectionSavedId: null,
+  aiCorrectionSavedDirty: false,
   hasServerApi: false,
   hasServerGeminiKey: false,
   lastResult: null,
@@ -130,6 +137,319 @@ function markClosureManuallyConfirmed() {
     state.closureConfirmed = true;
     updateClosureConfirmUI();
   }
+  if (state.aiBaseline) {
+    state.aiCorrectionDirty = true;
+    if (state.aiCorrectionSavedId) state.aiCorrectionSavedDirty = true;
+    updateCorrectionSaveUI();
+  }
+}
+
+function loadSavedCorrections() {
+  try {
+    const raw = localStorage.getItem(CORRECTIONS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSavedCorrections(list) {
+  try {
+    localStorage.setItem(CORRECTIONS_STORAGE, JSON.stringify(list.slice(0, MAX_SAVED_CORRECTIONS)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cloneSegments(segs) {
+  return (segs || [])
+    .filter((s) => Array.isArray(s) && s.length >= 2)
+    .map((s) => s.map((pt) => [Number(pt[0].toFixed(6)), Number(pt[1].toFixed(6))]));
+}
+
+function totalSegmentsMeters(segs) {
+  let sum = 0;
+  for (const s of segs || []) {
+    if (Array.isArray(s) && s.length >= 2) {
+      sum += polyLengthM(s, s[0][0]);
+    }
+  }
+  return Math.round(sum);
+}
+
+function computeCorrectionDiff(beforeSegs, afterSegs) {
+  const beforeCount = beforeSegs.length;
+  const afterCount = afterSegs.length;
+  const beforeM = totalSegmentsMeters(beforeSegs);
+  const afterM = totalSegmentsMeters(afterSegs);
+  const deltaCount = afterCount - beforeCount;
+  const deltaMeters = afterM - beforeM;
+
+  // Estimate largest endpoint shift between before and after endpoints
+  const endpointsOf = (segs) => segs.flatMap((s) => (s.length >= 2 ? [s[0], s[s.length - 1]] : []));
+  const bEnds = endpointsOf(beforeSegs);
+  const aEnds = endpointsOf(afterSegs);
+  let maxEndpointShiftM = 0;
+  if (bEnds.length && aEnds.length) {
+    const refLat = bEnds[0][0];
+    const distPts = (p1, p2) => {
+      const a = toMetersXY(p1[0], p1[1], refLat);
+      const b = toMetersXY(p2[0], p2[1], refLat);
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    for (const p of aEnds) {
+      const dMin = Math.min(...bEnds.map((q) => distPts(p, q)));
+      if (dMin > maxEndpointShiftM) maxEndpointShiftM = dMin;
+    }
+    for (const p of bEnds) {
+      const dMin = Math.min(...aEnds.map((q) => distPts(p, q)));
+      if (dMin > maxEndpointShiftM) maxEndpointShiftM = dMin;
+    }
+  }
+  maxEndpointShiftM = Math.round(maxEndpointShiftM);
+
+  const parts = [];
+  if (deltaCount > 0) parts.push(`+${deltaCount} ${deltaCount === 1 ? 'stykke' : 'stykker'}`);
+  else if (deltaCount < 0) parts.push(`${deltaCount} ${deltaCount === -1 ? 'stykke' : 'stykker'}`);
+  if (Math.abs(deltaMeters) >= 3) parts.push(`${deltaMeters > 0 ? '+' : ''}${deltaMeters} m`);
+  if (!parts.length && maxEndpointShiftM >= 2) parts.push(`Flyttet ~${maxEndpointShiftM} m`);
+  const summaryText = parts.length ? parts.join(' · ') : 'Finjusteret';
+
+  return { beforeCount, afterCount, deltaCount, beforeM, afterM, deltaMeters, maxEndpointShiftM, summaryText };
+}
+
+function resetAiBaseline() {
+  state.aiBaseline = null;
+  state.aiCorrectionDirty = false;
+  state.aiCorrectionSavedId = null;
+  state.aiCorrectionSavedDirty = false;
+  const noteInput = $('correction-note-input');
+  if (noteInput) noteInput.value = '';
+  updateCorrectionSaveUI();
+}
+
+function captureAiBaseline(info, groundMeta = null) {
+  const segs = cloneSegments(getAllClosureSegments());
+  state.aiBaseline = {
+    capturedAt: new Date().toISOString(),
+    fileName: state.fileName || '',
+    address: info?.address || info?.closedStreet || info?.title || '',
+    closedStreet: info?.closedStreet || '',
+    closedDescription: info?.closedDescription || '',
+    o45Locations: Array.isArray(info?.closureLocations) ? [...info.closureLocations] : [],
+    models: {
+      pass1: info?._model || null,
+      pass2: info?._pass2Model || null,
+      aiMode: getAiMode(),
+    },
+    closureSource: state.closureSource,
+    groundWarning: state.groundWarning || '',
+    groundNotes: groundMeta?.notes || '',
+    o45Markers: Array.isArray(groundMeta?.o45Markers) ? groundMeta.o45Markers.slice(0, 20) : [],
+    segments: segs,
+    totalMeters: totalSegmentsMeters(segs),
+  };
+  state.aiCorrectionDirty = false;
+  state.aiCorrectionSavedId = null;
+  state.aiCorrectionSavedDirty = false;
+  const noteInput = $('correction-note-input');
+  if (noteInput) noteInput.value = '';
+  updateCorrectionSaveUI();
+}
+
+function updateCorrectionSaveUI() {
+  const box = $('correction-save-box');
+  const badge = $('correction-diff-badge');
+  const btn = $('btn-save-correction');
+  if (!box || !badge || !btn) return;
+
+  const afterSegs = cloneSegments(getAllClosureSegments());
+  if (!state.aiBaseline || !state.aiCorrectionDirty || !afterSegs.length) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  const diff = computeCorrectionDiff(state.aiBaseline.segments, afterSegs);
+  badge.textContent = diff.summaryText;
+  box.classList.remove('hidden');
+
+  const savedClean = Boolean(state.aiCorrectionSavedId) && !state.aiCorrectionSavedDirty;
+  box.classList.toggle('is-saved', savedClean);
+  if (savedClean) {
+    const count = loadSavedCorrections().length;
+    btn.textContent = `✅ Gemt (${count} i alt)`;
+  } else if (state.aiCorrectionSavedId) {
+    btn.textContent = '💾 Opdatér rettelse';
+  } else {
+    btn.textContent = '💾 Gem rettelse';
+  }
+}
+
+function summarizeRoutesForCorrection(result) {
+  if (!result || !Array.isArray(result.routes)) return null;
+  const byImpact = (imp) => [
+    ...new Set(result.routes.filter((r) => r.impact === imp).map((r) => r.line).filter(Boolean)),
+  ];
+  return {
+    direct: byImpact('direct'),
+    detour: byImpact('detour'),
+    unaffected: byImpact('unaffected'),
+  };
+}
+
+function saveCurrentCorrection() {
+  if (!state.aiBaseline) return;
+  const afterSegs = cloneSegments(getAllClosureSegments());
+  if (!afterSegs.length) {
+    setStatus('Tegn mindst én spærret strækning før du gemmer rettelsen.', true);
+    return;
+  }
+  const diff = computeCorrectionDiff(state.aiBaseline.segments, afterSegs);
+  const note = ($('correction-note-input')?.value || '').trim();
+  const list = loadSavedCorrections();
+  const id = state.aiCorrectionSavedId || `corr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const entry = {
+    id,
+    savedAt: new Date().toISOString(),
+    fileName: state.aiBaseline.fileName || state.fileName || '',
+    address: state.aiBaseline.address || state.currentAddress || '',
+    closedStreet: state.aiBaseline.closedStreet || '',
+    models: state.aiBaseline.models,
+    closureSourceBefore: state.aiBaseline.closureSource,
+    groundWarning: state.aiBaseline.groundWarning,
+    note,
+    aiBefore: {
+      o45Locations: state.aiBaseline.o45Locations,
+      closedDescription: state.aiBaseline.closedDescription,
+      groundNotes: state.aiBaseline.groundNotes,
+      o45Markers: state.aiBaseline.o45Markers,
+      segments: state.aiBaseline.segments,
+      totalMeters: state.aiBaseline.totalMeters,
+    },
+    userAfter: {
+      segments: afterSegs,
+      totalMeters: diff.afterM,
+    },
+    diffSummary: {
+      beforeCount: diff.beforeCount,
+      afterCount: diff.afterCount,
+      deltaCount: diff.deltaCount,
+      deltaMeters: diff.deltaMeters,
+      maxEndpointShiftM: diff.maxEndpointShiftM,
+      summaryText: diff.summaryText,
+    },
+    affectedRoutes: summarizeRoutesForCorrection(state.lastResult),
+  };
+
+  const existingIdx = list.findIndex((item) => item.id === id);
+  if (existingIdx >= 0) {
+    list[existingIdx] = entry;
+  } else {
+    list.unshift(entry);
+  }
+  if (!saveSavedCorrections(list)) {
+    setStatus('Kunne ikke gemme rettelsen i browserens lager (localStorage fuldt eller blokeret).', true);
+    return;
+  }
+  state.aiCorrectionSavedId = id;
+  state.aiCorrectionSavedDirty = false;
+  updateCorrectionSaveUI();
+  renderCorrectionsList();
+  setStatus(`Rettelse gemt (${list.length} i alt). Du kan se og eksportere dem under Indstillinger.`);
+}
+
+function attachRoutesToSavedCorrection(result) {
+  if (!state.aiCorrectionSavedId || !result) return;
+  const list = loadSavedCorrections();
+  const idx = list.findIndex((item) => item.id === state.aiCorrectionSavedId);
+  if (idx < 0) return;
+  list[idx].affectedRoutes = summarizeRoutesForCorrection(result);
+  saveSavedCorrections(list);
+}
+
+function renderCorrectionsList() {
+  const listEl = $('corrections-list');
+  const countEl = $('corrections-count');
+  const exportBtn = $('btn-export-corrections');
+  const clearBtn = $('btn-clear-corrections');
+  if (!listEl || !countEl) return;
+
+  const list = loadSavedCorrections();
+  countEl.textContent = String(list.length);
+  if (exportBtn) exportBtn.disabled = list.length === 0;
+  if (clearBtn) clearBtn.disabled = list.length === 0;
+
+  if (!list.length) {
+    listEl.innerHTML =
+      '<div class="corrections-empty">Ingen gemte rettelser endnu. Ret en AI-spærring på kortet og klik "💾 Gem rettelse" i Trin 2.</div>';
+    return;
+  }
+
+  listEl.innerHTML = list
+    .map((item) => {
+      const title = item.address || item.fileName || 'Unavngivet plan';
+      const dateStr = item.savedAt
+        ? new Date(item.savedAt).toLocaleString('da-DK', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+      const diffTxt = item.diffSummary?.summaryText || '';
+      const filePart = item.fileName && item.fileName !== title ? ` · ${item.fileName}` : '';
+      const meta = [dateStr, diffTxt].filter(Boolean).join(' · ') + filePart;
+      const noteHtml = item.note ? `<div class="correction-item-note">“${escapeHtml(item.note)}”</div>` : '';
+      return `
+        <div class="correction-item" data-corr-id="${escapeHtml(item.id)}">
+          <div class="correction-item-main">
+            <div class="correction-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+            <div class="correction-item-meta">${escapeHtml(meta)}</div>
+            ${noteHtml}
+          </div>
+          <button type="button" class="btn-icon-del" data-del-corr="${escapeHtml(item.id)}" title="Slet denne rettelse" aria-label="Slet rettelse">🗑️</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-del-corr]').forEach((delBtn) => {
+    delBtn.addEventListener('click', () => {
+      const targetId = delBtn.getAttribute('data-del-corr');
+      const next = loadSavedCorrections().filter((item) => item.id !== targetId);
+      saveSavedCorrections(next);
+      if (state.aiCorrectionSavedId === targetId) {
+        state.aiCorrectionSavedId = null;
+        state.aiCorrectionSavedDirty = false;
+        updateCorrectionSaveUI();
+      }
+      renderCorrectionsList();
+    });
+  });
+}
+
+function exportSavedCorrections() {
+  const list = loadSavedCorrections();
+  if (!list.length) return;
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    version: 1,
+    count: list.length,
+    corrections: list,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const day = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `vejarb2-rettelser-${day}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  setStatus(`Eksporterede ${list.length} gemte rettelser til JSON.`);
 }
 
 function getAllClosureSegments() {
@@ -302,7 +622,25 @@ function redrawUserLines() {
 }
 
 function setDrawMode(mode) {
-  state.drawMode = state.drawMode === mode ? null : mode;
+  const nextMode = state.drawMode === mode ? null : mode;
+  // Clean up any unfinished extra segment when leaving closure draw mode
+  if (state.drawMode === 'closure' && nextMode !== 'closure' && state.drawingExtraIdx >= 0) {
+    const seg = state.extraClosureSegments[state.drawingExtraIdx];
+    if (!seg || seg.length < 2) {
+      state.extraClosureSegments.splice(state.drawingExtraIdx, 1);
+    }
+    state.drawingExtraIdx = -1;
+    redrawUserLines();
+  }
+  state.drawMode = nextMode;
+  if (state.drawMode === 'closure') {
+    if (state.closurePts.length >= 2) {
+      state.drawingExtraIdx = state.extraClosureSegments.length;
+      state.extraClosureSegments.push([]);
+    } else {
+      state.drawingExtraIdx = -1;
+    }
+  }
   $('btn-draw-closure').classList.toggle('active', state.drawMode === 'closure');
   $('btn-draw-detour').classList.toggle('active', state.drawMode === 'detour');
   map.getContainer().style.cursor = state.drawMode ? 'crosshair' : '';
@@ -312,8 +650,12 @@ map.on('click', (e) => {
   if (!state.drawMode) return;
   const pt = [Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))];
   if (state.drawMode === 'closure') {
-    state.closurePts.push(pt);
-    if (state.closurePts.length === 1) setCenter(pt[0], pt[1], false);
+    if (state.drawingExtraIdx >= 0 && state.extraClosureSegments[state.drawingExtraIdx]) {
+      state.extraClosureSegments[state.drawingExtraIdx].push(pt);
+    } else {
+      state.closurePts.push(pt);
+      if (state.closurePts.length === 1) setCenter(pt[0], pt[1], false);
+    }
     markClosureManuallyConfirmed();
   } else if (state.drawMode === 'detour') {
     state.detourPts.push(pt);
@@ -328,18 +670,34 @@ map.on('dblclick', (e) => {
   }
 });
 
+$('btn-save-correction')?.addEventListener('click', saveCurrentCorrection);
+$('correction-note-input')?.addEventListener('input', () => {
+  if (state.aiCorrectionSavedId) {
+    state.aiCorrectionSavedDirty = true;
+    updateCorrectionSaveUI();
+  }
+});
+$('correction-note-input')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    saveCurrentCorrection();
+  }
+});
+
 $('btn-draw-closure').addEventListener('click', () => setDrawMode('closure'));
 $('btn-draw-detour').addEventListener('click', () => setDrawMode('detour'));
 $('btn-clear-draw').addEventListener('click', () => {
   state.closurePts = [];
   state.extraClosureSegments = [];
   state.detourPts = [];
+  state.drawingExtraIdx = -1;
   state.closureSource = 'manual';
   state.closureConfirmed = true;
   state.groundWarning = '';
   setDrawMode(null);
   redrawUserLines();
   updateClosureConfirmUI();
+  updateCorrectionSaveUI();
 });
 
 // Parse manual coordinate input (if present)
@@ -1838,6 +2196,7 @@ async function handleFile(file) {
   state.closureSource = 'manual';
   state.closureConfirmed = true;
   state.groundWarning = '';
+  resetAiBaseline();
   redrawUserLines();
   updateClosureConfirmUI();
 
@@ -2005,6 +2364,7 @@ async function runAiAnalysis(localKey) {
     }
     let locatedVia = await locateFromAiInfo(info);
     let groundOk = false;
+    let groundMeta = null;
 
     // Pass 2: Visual Map Grounding against a real stitched OpenStreetMap tile image with 0-1000 coordinate grid
     if (locatedVia && (localKey || state.hasServerGeminiKey)) {
@@ -2025,6 +2385,7 @@ async function runAiAnalysis(localKey) {
         if (groundRes?.ok && groundRes.label) {
           locatedVia = groundRes.label;
           groundOk = true;
+          groundMeta = { notes: groundRes.notes || '', o45Markers: groundRes.o45Markers || [] };
         } else if (groundRes?.reason) {
           warnings.push(`OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`);
         }
@@ -2040,6 +2401,7 @@ async function runAiAnalysis(localKey) {
 
     state.closureSource = groundOk ? 'ai-osm' : 'ai-coarse';
     state.closureConfirmed = false;
+    captureAiBaseline(info, groundMeta);
     updateClosureConfirmUI();
 
     renderAiBox(info, '🤖 AI-aflæsning', locatedVia, state.groundWarning);
@@ -2139,6 +2501,7 @@ async function applyCopilotText(raw) {
   const locatedVia = await locateFromAiInfo(info);
   state.closureSource = 'copilot';
   state.closureConfirmed = false;
+  captureAiBaseline(info, null);
   updateClosureConfirmUI();
   renderAiBox(info, '💼 M365 Copilot', locatedVia, state.groundWarning);
   setStatus(
@@ -3447,7 +3810,14 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     validSegments.length > 1
       ? `OSM-kortmatch (${validSegments.length} spærrede strækninger${markerCount ? `, ${markerCount} O45-skilte` : ''})`
       : `OSM-kortmatch (verificeret direkte på kort${markerCount ? `, ${markerCount} O45-skilte` : ''})`;
-  return { ok: true, label, model: usedModel, fellBack };
+  return {
+    ok: true,
+    label,
+    model: usedModel,
+    fellBack,
+    notes: String(ground.notes || '').trim(),
+    o45Markers: Array.isArray(ground.o45Markers) ? ground.o45Markers : [],
+  };
 }
 
 // Drag & drop events
@@ -3608,6 +3978,7 @@ $('btn-clear-file').addEventListener('click', (e) => {
   state.closureSource = 'manual';
   state.closureConfirmed = true;
   state.groundWarning = '';
+  resetAiBaseline();
   redrawUserLines();
   updateClosureConfirmUI();
 });
@@ -3776,6 +4147,7 @@ $('btn-check').addEventListener('click', async () => {
     }
 
     state.lastResult = data;
+    attachRoutesToSavedCorrection(data);
     renderResults(data);
     setStatus(`Tjek fuldført: ${data.stops.length} stoppesteder og ${data.routes.length} ruter/varianter analyseret.`);
   } catch (err) {
@@ -4068,7 +4440,19 @@ $('btn-settings').addEventListener('click', () => {
   $('gemini-key-input').value = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
   const modeSel = $('ai-mode-select');
   if (modeSel) modeSel.value = getAiMode();
+  renderCorrectionsList();
   $('settings-dialog').showModal();
+});
+$('btn-export-corrections')?.addEventListener('click', exportSavedCorrections);
+$('btn-clear-corrections')?.addEventListener('click', () => {
+  const list = loadSavedCorrections();
+  if (!list.length) return;
+  if (!window.confirm(`Slet alle ${list.length} gemte AI-rettelser fra denne browser?`)) return;
+  saveSavedCorrections([]);
+  state.aiCorrectionSavedId = null;
+  state.aiCorrectionSavedDirty = false;
+  updateCorrectionSaveUI();
+  renderCorrectionsList();
 });
 $('btn-save-settings').addEventListener('click', () => {
   const val = $('gemini-key-input').value.trim();

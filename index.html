@@ -27,7 +27,7 @@
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229d" />
+    <link rel="stylesheet" href="styles.css?v=20261229h" />
   </head>
   <body>
     <header class="topbar">
@@ -203,6 +203,24 @@
             <div id="closure-confirm-status" class="closure-confirm-status"></div>
           </div>
 
+          <div id="correction-save-box" class="correction-save-box hidden">
+            <div class="correction-save-head">
+              <span>✏️ AI-spærring rettet</span>
+              <span id="correction-diff-badge" class="correction-diff-badge"></span>
+            </div>
+            <div class="correction-save-row">
+              <input
+                id="correction-note-input"
+                type="text"
+                maxlength="220"
+                placeholder="Valgfri kort note (fx: manglede sidevej / for lang mod nord)"
+              />
+              <button id="btn-save-correction" class="btn btn-small btn-secondary" type="button">
+                💾 Gem rettelse
+              </button>
+            </div>
+          </div>
+
           <button id="btn-check" class="btn btn-primary btn-full" type="button">
             🔍 Tjek busruter mod Rejseplanen
           </button>
@@ -254,6 +272,30 @@
             <option value="flash">Hurtig — Flash på begge trin</option>
           </select>
         </div>
+
+        <hr class="settings-divider" />
+
+        <div class="corrections-section">
+          <div class="corrections-header">
+            <div class="corrections-title-wrap">
+              <strong>Gemte AI-rettelser</strong>
+              <span id="corrections-count" class="corrections-count">0</span>
+            </div>
+            <div class="corrections-actions">
+              <button id="btn-export-corrections" class="btn btn-small btn-secondary" type="button">
+                ⬇️ Eksportér JSON
+              </button>
+              <button id="btn-clear-corrections" class="btn btn-small btn-ghost" type="button">
+                🗑️ Ryd alle
+              </button>
+            </div>
+          </div>
+          <p class="muted corrections-hint">
+            Gemte rettelser indeholder kun koordinater, AI-forslag og din note (aldrig API-nøgle eller PDF). Eksportér JSON-filen og del den for at forbedre analysen.
+          </p>
+          <div id="corrections-list" class="corrections-list"></div>
+        </div>
+
         <div class="modal-actions">
           <button id="btn-save-settings" class="btn btn-primary" type="button">Gem</button>
           <button class="btn btn-ghost" value="cancel">Luk</button>
@@ -282,6 +324,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229g"></script>
+    <script type="module" src="app.js?v=20261229h"></script>
   </body>
 </html>
