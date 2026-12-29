@@ -38,6 +38,8 @@ const state = {
   lon: 9.920588,
   drawMode: null, // 'closure' | 'detour' | null
   drawingExtraIdx: -1,
+  manualSnapSeq: 0,
+  lastOsmWays: [],
   closurePts: [],
   extraClosureSegments: [],
   detourPts: [],
@@ -486,6 +488,89 @@ function deleteClosureSegment(isPrimary, extraIdx = -1) {
   );
 }
 
+function isReasonableManualSnap(snapped, pA, pB, directDist) {
+  if (!Array.isArray(snapped) || snapped.length < 2) return false;
+  const maxLen = Math.max(directDist * 1.75, directDist + 110);
+  const len = polyLengthM(snapped, pA.lat);
+  if (len > maxLen) return false;
+  const startShift = distMeters(pA, { lat: snapped[0][0], lon: snapped[0][1] });
+  const endShift = distMeters(pB, { lat: snapped[snapped.length - 1][0], lon: snapped[snapped.length - 1][1] });
+  return startShift <= 45 && endShift <= 45;
+}
+
+async function snapManualPairToRoad(ptA, ptB) {
+  const pA = { lat: ptA[0], lon: ptA[1] };
+  const pB = { lat: ptB[0], lon: ptB[1] };
+  const direct = distMeters(pA, pB);
+  if (direct < 5 || direct > 4500) return [ptA, ptB];
+
+  // 1. Instant undirected OSM graph snap (ignores one-way restrictions) if cached for this area
+  if (Array.isArray(state.lastOsmWays) && state.lastOsmWays.length) {
+    const osmPath = routeBetweenPtsOnOsmWays(pA, pB, state.lastOsmWays, '');
+    if (isReasonableManualSnap(osmPath, pA, pB, direct)) {
+      return osmPath;
+    }
+  }
+
+  // 2. Fallback: bidirectional OSRM driving route (works anywhere in Denmark)
+  const osrmPath = await snapClosureLineToRoad([pA, pB], 4500);
+  if (isReasonableManualSnap(osrmPath, pA, pB, direct)) {
+    return osrmPath;
+  }
+  return [ptA, ptB];
+}
+
+async function snapManualSegmentToRoad(rawPts) {
+  if (!Array.isArray(rawPts) || rawPts.length < 2) return rawPts;
+  // Deduplicate near-identical clicks (e.g. from double-click finish)
+  const clean = [rawPts[0]];
+  for (let i = 1; i < rawPts.length; i++) {
+    const prev = clean[clean.length - 1];
+    const d = distMeters({ lat: prev[0], lon: prev[1] }, { lat: rawPts[i][0], lon: rawPts[i][1] });
+    if (d >= 4 || i === rawPts.length - 1) clean.push(rawPts[i]);
+  }
+  if (clean.length < 2) return rawPts;
+  if (clean.length === 2) return snapManualPairToRoad(clean[0], clean[1]);
+
+  const stitched = [];
+  for (let i = 0; i < clean.length - 1; i++) {
+    const leg = await snapManualPairToRoad(clean[i], clean[i + 1]);
+    if (!stitched.length) stitched.push(...leg);
+    else stitched.push(...leg.slice(1));
+  }
+  return stitched.length >= 2 ? stitched : clean;
+}
+
+async function snapClosureSegmentInPlace(isPrimary, extraIdx = -1) {
+  const getSeg = () => (isPrimary ? state.closurePts : state.extraClosureSegments[extraIdx]);
+  const setSeg = (v) => {
+    if (isPrimary) state.closurePts = v;
+    else if (extraIdx >= 0 && extraIdx < state.extraClosureSegments.length) state.extraClosureSegments[extraIdx] = v;
+  };
+  const before = getSeg();
+  if (!Array.isArray(before) || before.length < 2) return;
+  const beforeCopy = before.map((p) => [p[0], p[1]]);
+  const token = ++state.manualSnapSeq;
+
+  const snapped = await snapManualSegmentToRoad(beforeCopy);
+  if (token !== state.manualSnapSeq) return;
+  const current = getSeg();
+  if (!Array.isArray(current) || current.length !== beforeCopy.length) return;
+  const sameStart = current[0][0] === beforeCopy[0][0] && current[0][1] === beforeCopy[0][1];
+  const sameEnd =
+    current[current.length - 1][0] === beforeCopy[beforeCopy.length - 1][0] &&
+    current[current.length - 1][1] === beforeCopy[beforeCopy.length - 1][1];
+  if (!sameStart || !sameEnd) return;
+
+  setSeg(snapped);
+  redrawUserLines();
+  if (isPrimary && snapped.length >= 2) {
+    const mid = snapped[Math.floor(snapped.length / 2)];
+    if (mid) setCenter(mid[0], mid[1], false);
+  }
+  updateCorrectionSaveUI();
+}
+
 function redrawUserLines() {
   layerDraw.clearLayers();
 
@@ -593,10 +678,12 @@ function redrawUserLines() {
       });
       handle.on('dragend', () => {
         markClosureManuallyConfirmed();
-        if (!isPrimary) return;
         const cur = getSeg();
-        const mid = cur[Math.floor(cur.length / 2)];
-        if (mid) setCenter(mid[0], mid[1], false);
+        if (isPrimary && cur && cur.length) {
+          const mid = cur[Math.floor(cur.length / 2)];
+          if (mid) setCenter(mid[0], mid[1], false);
+        }
+        snapClosureSegmentInPlace(isPrimary, extraIdx);
       });
     });
   };
@@ -625,14 +712,21 @@ function redrawUserLines() {
 
 function setDrawMode(mode) {
   const nextMode = state.drawMode === mode ? null : mode;
-  // Clean up any unfinished extra segment when leaving closure draw mode
-  if (state.drawMode === 'closure' && nextMode !== 'closure' && state.drawingExtraIdx >= 0) {
-    const seg = state.extraClosureSegments[state.drawingExtraIdx];
-    if (!seg || seg.length < 2) {
-      state.extraClosureSegments.splice(state.drawingExtraIdx, 1);
+  let snapTarget = null;
+  // Clean up any unfinished extra segment (or snap finished segment to road) when leaving closure draw mode
+  if (state.drawMode === 'closure' && nextMode !== 'closure') {
+    if (state.drawingExtraIdx >= 0) {
+      const seg = state.extraClosureSegments[state.drawingExtraIdx];
+      if (!seg || seg.length < 2) {
+        state.extraClosureSegments.splice(state.drawingExtraIdx, 1);
+      } else {
+        snapTarget = { isPrimary: false, extraIdx: state.drawingExtraIdx };
+      }
+      state.drawingExtraIdx = -1;
+      redrawUserLines();
+    } else if (state.closurePts.length >= 2) {
+      snapTarget = { isPrimary: true, extraIdx: -1 };
     }
-    state.drawingExtraIdx = -1;
-    redrawUserLines();
   }
   state.drawMode = nextMode;
   if (state.drawMode === 'closure') {
@@ -646,6 +740,9 @@ function setDrawMode(mode) {
   $('btn-draw-closure').classList.toggle('active', state.drawMode === 'closure');
   $('btn-draw-detour').classList.toggle('active', state.drawMode === 'detour');
   map.getContainer().style.cursor = state.drawMode ? 'crosshair' : '';
+  if (snapTarget) {
+    snapClosureSegmentInPlace(snapTarget.isPrimary, snapTarget.extraIdx);
+  }
 }
 
 map.on('click', (e) => {
@@ -2989,6 +3086,9 @@ async function buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets
     dataUrl = canvas.toDataURL('image/jpeg', 0.9);
   } catch {
     return null;
+  }
+  if (Array.isArray(graph.ways) && graph.ways.length) {
+    state.lastOsmWays = graph.ways;
   }
   return {
     base64: dataUrl.split(',')[1],
