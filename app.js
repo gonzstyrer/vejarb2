@@ -136,15 +136,39 @@ function getAllClosureSegments() {
   return segs;
 }
 
+function deleteClosureSegment(isPrimary, extraIdx = -1) {
+  if (isPrimary) {
+    if (state.extraClosureSegments.length > 0) {
+      state.closurePts = state.extraClosureSegments.shift();
+      const mid = state.closurePts[Math.floor(state.closurePts.length / 2)];
+      if (mid) setCenter(mid[0], mid[1], false);
+    } else {
+      state.closurePts = [];
+    }
+  } else if (extraIdx >= 0 && extraIdx < state.extraClosureSegments.length) {
+    state.extraClosureSegments.splice(extraIdx, 1);
+  }
+  map.closePopup();
+  markClosureManuallyConfirmed();
+  redrawUserLines();
+  const remaining = getAllClosureSegments().length;
+  setStatus(
+    remaining > 0
+      ? `Spærret strækning slettet (${remaining} tilbage).`
+      : 'Spærret strækning slettet.'
+  );
+}
+
 function redrawUserLines() {
   layerDraw.clearLayers();
 
-  const drawSegmentWithHandles = (getSeg, setSeg, isPrimary) => {
+  const drawSegmentWithHandles = (getSeg, setSeg, isPrimary, extraIdx = -1) => {
     const seg = getSeg();
     if (!seg || !seg.length) return;
     let polyHalo = null;
     let polyBase = null;
     let polyStripe = null;
+    let polyHit = null;
     if (seg.length > 1) {
       polyHalo = L.polyline(seg, {
         pane: 'closurePane',
@@ -169,6 +193,40 @@ function redrawUserLines() {
         opacity: 1,
         interactive: false,
       }).addTo(layerDraw);
+      polyHit = L.polyline(seg, {
+        pane: 'closurePane',
+        color: '#dc2626',
+        weight: 16,
+        opacity: 0,
+        interactive: true,
+      })
+        .addTo(layerDraw)
+        .bindTooltip('Klik for at slette denne strækning', { sticky: true, direction: 'top', offset: [0, -10] });
+      polyHit.on('click', (e) => {
+        if (state.drawMode) return;
+        L.DomEvent.stopPropagation(e);
+        const cur = getSeg();
+        const lenM = cur.length >= 2 ? Math.round(polyLengthM(cur, cur[0][0])) : 0;
+        const wrap = document.createElement('div');
+        wrap.className = 'seg-popup';
+        const title = document.createElement('div');
+        title.className = 'seg-popup-title';
+        title.textContent = lenM ? `Spærret strækning (${lenM} m)` : 'Spærret strækning';
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-delete-seg';
+        delBtn.textContent = '🗑️ Slet dette stykke';
+        delBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          deleteClosureSegment(isPrimary, extraIdx);
+        });
+        wrap.appendChild(title);
+        wrap.appendChild(delBtn);
+        L.popup({ closeButton: true, offset: [0, -6] })
+          .setLatLng(e.latlng)
+          .setContent(wrap)
+          .openOn(map);
+      });
     }
     const handleIndices = seg.length <= 2 ? seg.map((_, i) => i) : [0, seg.length - 1];
     handleIndices.forEach((origIdx) => {
@@ -204,6 +262,7 @@ function redrawUserLines() {
         if (polyHalo) polyHalo.setLatLngs(cur);
         if (polyBase) polyBase.setLatLngs(cur);
         if (polyStripe) polyStripe.setLatLngs(cur);
+        if (polyHit) polyHit.setLatLngs(cur);
       });
       handle.on('dragend', () => {
         markClosureManuallyConfirmed();
@@ -218,13 +277,15 @@ function redrawUserLines() {
   drawSegmentWithHandles(
     () => state.closurePts,
     (v) => { state.closurePts = v; },
-    true
+    true,
+    -1
   );
   (state.extraClosureSegments || []).forEach((_, segIdx) => {
     drawSegmentWithHandles(
       () => state.extraClosureSegments[segIdx],
       (v) => { state.extraClosureSegments[segIdx] = v; },
-      false
+      false,
+      segIdx
     );
   });
 

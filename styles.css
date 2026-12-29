@@ -787,6 +787,38 @@ textarea {
   vertical-align: middle;
 }
 
+.seg-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 155px;
+  font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+.seg-popup-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.btn-delete-seg {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.79rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.btn-delete-seg:hover {
+  background: #fee2e2;
+  border-color: #f87171;
+}
+
 /* Buttons */
 .btn {
   border: 1px solid transparent;
