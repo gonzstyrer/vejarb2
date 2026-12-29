@@ -104,7 +104,6 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
     'ai-box',
     'closure-confirm-box',
     'closure-confirm-status',
-    'closure-confirm-check',
     'btn-check',
     'results-card',
     'results-summary',

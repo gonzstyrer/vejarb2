@@ -98,36 +98,31 @@ function setCenter(lat, lon, pan = true) {
 function updateClosureConfirmUI() {
   const box = $('closure-confirm-box');
   const statusEl = $('closure-confirm-status');
-  const chk = $('closure-confirm-check');
   const btnCheck = $('btn-check');
-  if (!box || !statusEl || !chk || !btnCheck) return;
-
-  const needsReview = state.closureSource !== 'manual';
-  if (!needsReview) {
-    box.classList.add('hidden');
-    chk.checked = true;
+  if (btnCheck) {
     btnCheck.disabled = false;
     btnCheck.title = '';
+  }
+  if (!box || !statusEl) return;
+
+  const isWarning =
+    state.closureSource !== 'manual' &&
+    !state.closureConfirmed &&
+    (Boolean(state.groundWarning) || state.closureSource === 'ai-coarse' || state.aiInfo?.confidence === 'low');
+
+  if (!isWarning) {
+    box.classList.add('hidden');
     return;
   }
 
-  const isWarning = Boolean(state.groundWarning) || state.closureSource === 'ai-coarse' || state.aiInfo?.confidence === 'low';
-  if (state.closureConfirmed) {
-    statusEl.textContent = '✅ Spærringen er godkendt på kortet — klar til rutetjek.';
-  } else if (state.groundWarning) {
-    statusEl.textContent = `⚠️ ${state.groundWarning} — kontrollér og tilret evt. den røde streg på kortet før rutetjek.`;
-  } else if (state.closureSource === 'ai-osm') {
-    statusEl.textContent = '🗺️ Finjusteret mod OpenStreetMap. Kontrollér den røde streg på kortet før rutetjek.';
+  if (state.groundWarning) {
+    statusEl.textContent = `⚠️ ${state.groundWarning} — tilret evt. den røde streg på kortet før rutetjek.`;
   } else {
-    statusEl.textContent = '⚠️ Foreløbig placering fra planen. Kontrollér eller tegn den røde streg på kortet før rutetjek.';
+    statusEl.textContent = '⚠️ AI er usikker på placeringen — tjek eller tilret evt. den røde streg på kortet.';
   }
 
   box.classList.remove('hidden');
-  box.classList.toggle('is-confirmed', state.closureConfirmed);
-  box.classList.toggle('is-warning', !state.closureConfirmed && isWarning);
-  chk.checked = state.closureConfirmed;
-  btnCheck.disabled = !state.closureConfirmed;
-  btnCheck.title = state.closureConfirmed ? '' : 'Bekræft den røde spærring på kortet ovenfor før rutetjek';
+  box.classList.add('is-warning');
 }
 
 function markClosureManuallyConfirmed() {
@@ -331,11 +326,6 @@ map.on('dblclick', (e) => {
     L.DomEvent.stopPropagation(e);
     setDrawMode(null);
   }
-});
-
-$('closure-confirm-check')?.addEventListener('change', (e) => {
-  state.closureConfirmed = Boolean(e.target.checked);
-  updateClosureConfirmUI();
 });
 
 $('btn-draw-closure').addEventListener('click', () => setDrawMode('closure'));
@@ -2055,7 +2045,7 @@ async function runAiAnalysis(localKey) {
     renderAiBox(info, '🤖 AI-aflæsning', locatedVia, state.groundWarning);
     setStatus(
       locatedVia
-        ? `Skilteplan aflæst — punkt sat via ${locatedVia}.${state.groundWarning ? ` ⚠️ ${state.groundWarning}.` : ''} Kontrollér den røde strækning og bekræft i Trin 2 før rutetjek.`
+        ? `Skilteplan aflæst — punkt sat via ${locatedVia}.${state.groundWarning ? ` ⚠️ ${state.groundWarning}.` : ''} Kontrollér evt. den røde strækning og klik "Tjek busruter".`
         : 'Skilteplan aflæst, men adressen kunne ikke findes på kortet. Tegn den spærrede strækning direkte på kortet.',
       !locatedVia
     );
@@ -2153,7 +2143,7 @@ async function applyCopilotText(raw) {
   renderAiBox(info, '💼 M365 Copilot', locatedVia, state.groundWarning);
   setStatus(
     locatedVia
-      ? `Copilot-svar indlæst — punkt sat via ${locatedVia}. Kontrollér og bekræft den røde strækning i Trin 2 før rutetjek.`
+      ? `Copilot-svar indlæst — punkt sat via ${locatedVia}. Kontrollér evt. den røde strækning og klik "Tjek busruter".`
       : 'Copilot-svar indlæst, men adressen kunne ikke findes på kortet. Tegn strækningen direkte på kortet.',
     !locatedVia
   );
@@ -3752,10 +3742,6 @@ $('btn-apply-crop').addEventListener('click', async () => {
 
 // Run check (uses shared-routes.js directly on GitHub Pages or via local server.js)
 $('btn-check').addEventListener('click', async () => {
-  if (!state.closureConfirmed) {
-    setStatus('Bekræft venligst den røde spærring på kortet i Trin 2 først.', true);
-    return;
-  }
   setDrawMode(null);
   const btn = $('btn-check');
   const statusEl = $('status-msg');
