@@ -9,6 +9,28 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+export function getSafeRawPreviewMime(mimeType = '', fileName = '') {
+  const mime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  const name = String(fileName || '').trim().toLowerCase();
+  // Explicitly block active/scriptable extensions even if MIME is missing or spoofed
+  if (/\.(?:svgz?|xhtml|html?|xml|js|mjs)$/i.test(name)) return null;
+  if (mime === 'application/pdf') return 'application/pdf';
+  if (mime === 'image/png') return 'image/png';
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'image/jpeg';
+  if (mime === 'image/webp') return 'image/webp';
+  if (!mime || mime === 'application/octet-stream') {
+    if (/\.pdf$/i.test(name)) return 'application/pdf';
+    if (/\.png$/i.test(name)) return 'image/png';
+    if (/\.jpe?g$/i.test(name)) return 'image/jpeg';
+    if (/\.webp$/i.test(name)) return 'image/webp';
+  }
+  return null;
+}
+
+export function isSafePreviewDataUrl(url) {
+  return /^data:(?:application\/pdf|image\/(?:png|jpeg|webp));base64,[A-Za-z0-9+/=\s]+$/i.test(String(url || '').trim());
+}
+
 export const DANISH_SIGNS_GUIDE = `Generelle regler for danske vejarbejds-skilteplaner (afmærkningsbekendtgørelsen) og bus-omlægningskort:
 - USIKKERHED / TVIVL: Gæt ALDRIG vejnavne, husnumre, kryds eller GPS-koordinater. Hvis et felt ikke kan aflæses sikkert på planen, skal det være null (for tal/objekter), [] (for lister) eller "" (for tekst) — eller "ukendt" i beskrivelsen.
 - FAKTISK PLACERING FREM FOR TITEL: På almindelige skilteplaner kan projektets titel eller filnavn nævne en nærliggende hovedvej, selvom spærringen sidder på en sidevej, eller en gade kan skifte navn på hver side af et hovedkryds. Aflæs altid vejnavne direkte på selve kortet, følg pilen fra hvert skilt ind på den konkrete vej, og angiv de to nærmeste krydsende tværveje på hver side af spærringen i "betweenCrossStreets" hvis de er synlige.

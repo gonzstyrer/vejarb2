@@ -2,12 +2,14 @@
 
 import {
   escapeHtml,
+  getSafeRawPreviewMime,
+  isSafePreviewDataUrl,
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229q';
+} from './shared-ai.js?v=20261229r';
 import {
   toMetersXY,
   polyLengthM,
@@ -2203,11 +2205,10 @@ async function generateAutoCropForImage(dataUrl) {
 
 function createObjectUrlForFile(file) {
   if (!file) return null;
+  const safeMime = getSafeRawPreviewMime(file.type, file.name);
+  if (!safeMime) return null;
   try {
-    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-    const blob = isPdf && file.type !== 'application/pdf'
-      ? new Blob([file], { type: 'application/pdf' })
-      : file;
+    const blob = new Blob([file], { type: safeMime });
     return URL.createObjectURL(blob);
   } catch {
     return null;
@@ -2436,9 +2437,17 @@ function clearAllPlans() {
 function openUploadedInNewTab(e) {
   if (e) e.stopPropagation();
   const active = state.plans[state.activePlanIdx];
-  const url = active?.objectUrl || state.fileObjectUrl || active?.previewDataUrl || state.previewDataUrl;
-  if (!url) return;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  const rawBlobUrl = active?.objectUrl || state.fileObjectUrl || null;
+  if (rawBlobUrl) {
+    window.open(rawBlobUrl, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const fallbackDataUrl = active?.previewDataUrl || state.previewDataUrl || '';
+  if (isSafePreviewDataUrl(fallbackDataUrl)) {
+    window.open(fallbackDataUrl, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  setStatus('Kun PDF, PNG, JPEG og WebP kan åbnes råt i en ny fane.', true);
 }
 
 // Split 50/50 side-by-side plan viewer with smooth zoom & pan + crisp live PDF vector re-rendering

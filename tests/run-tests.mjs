@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   escapeHtml,
+  getSafeRawPreviewMime,
+  isSafePreviewDataUrl,
   DANISH_SIGNS_GUIDE,
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
@@ -90,6 +92,24 @@ await test('escapeHtml escaper alle farlige HTML-tegn', () => {
   assert.ok(!escaped.includes('"'), 'må ikke indeholde "');
   assert.ok(!escaped.includes("'"), "må ikke indeholde '");
   assert.equal(escaped, '&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt;&amp;');
+});
+
+await test('rå fane-åbning tillader kun PDF, PNG, JPEG og WebP (blokerer SVG/HTML)', () => {
+  assert.equal(getSafeRawPreviewMime('application/pdf', 'plan.pdf'), 'application/pdf');
+  assert.equal(getSafeRawPreviewMime('image/png', 'kort.png'), 'image/png');
+  assert.equal(getSafeRawPreviewMime('image/jpeg', 'foto.jpg'), 'image/jpeg');
+  assert.equal(getSafeRawPreviewMime('image/webp', 'kort.webp'), 'image/webp');
+  assert.equal(getSafeRawPreviewMime('', 'plan.pdf'), 'application/pdf');
+  assert.equal(getSafeRawPreviewMime('image/svg+xml', 'ond.svg'), null);
+  assert.equal(getSafeRawPreviewMime('image/png', 'spoof.svg'), null);
+  assert.equal(getSafeRawPreviewMime('text/html', 'side.html'), null);
+  assert.equal(getSafeRawPreviewMime('image/gif', 'anim.gif'), null);
+  assert.equal(isSafePreviewDataUrl('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isSafePreviewDataUrl('data:image/jpeg;base64,/9j/4AAQ'), true);
+  assert.equal(isSafePreviewDataUrl('data:image/webp;base64,UklGRg=='), true);
+  assert.equal(isSafePreviewDataUrl('data:application/pdf;base64,JVBERi0='), true);
+  assert.equal(isSafePreviewDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isSafePreviewDataUrl('javascript:alert(1)'), false);
 });
 
 await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræftelse', () => {
