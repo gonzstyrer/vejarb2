@@ -502,7 +502,7 @@ async function snapManualPairToRoad(ptA, ptB) {
   const pA = { lat: ptA[0], lon: ptA[1] };
   const pB = { lat: ptB[0], lon: ptB[1] };
   const direct = distMeters(pA, pB);
-  if (direct < 5 || direct > 4500) return [ptA, ptB];
+  if (direct < 5 || direct > 12000) return [ptA, ptB];
 
   // 1. Instant undirected OSM graph snap (ignores one-way restrictions) if cached for this area
   if (Array.isArray(state.lastOsmWays) && state.lastOsmWays.length) {
@@ -513,7 +513,7 @@ async function snapManualPairToRoad(ptA, ptB) {
   }
 
   // 2. Fallback: bidirectional OSRM driving route (works anywhere in Denmark)
-  const osrmPath = await snapClosureLineToRoad([pA, pB], 4500);
+  const osrmPath = await snapClosureLineToRoad([pA, pB], 12000);
   if (isReasonableManualSnap(osrmPath, pA, pB, direct)) {
     return osrmPath;
   }
@@ -2692,9 +2692,10 @@ function pickOsmGridConfig() {
       if (d > maxSpan) maxSpan = d;
     }
   }
-  if (maxSpan > 3600) return null; // Very long rural corridor (>3.6 km), keep Pass 1
-  if (maxSpan > 2200) return { zoom: 14, spanTiles: 3, overpassRadius: 0 };
-  if (maxSpan > 900) return { zoom: 15, spanTiles: 3, overpassRadius: 0 };
+  if (maxSpan > 8000) return null; // Very long rural corridor (>8 km), keep Pass 1
+  if (maxSpan > 4200) return { zoom: 13, spanTiles: 4, overpassRadius: 0 };
+  if (maxSpan > 2200) return { zoom: 14, spanTiles: 4, overpassRadius: 0 };
+  if (maxSpan > 900) return { zoom: 15, spanTiles: 4, overpassRadius: 0 };
   if (maxSpan > 420) return { zoom: 16, spanTiles: 4, overpassRadius: 700 };
   return { zoom: 17, spanTiles: 4, overpassRadius: 380 };
 }
@@ -3264,7 +3265,7 @@ function buildCenteredNodeClosure(node, ways, preferredRoadName = '', halfLenM =
 function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
   if (!pA || !pB || !Array.isArray(ways) || !ways.length) return null;
   const directDist = distMeters(pA, pB);
-  if (directDist < 4 || directDist > 4500) return null;
+  if (directDist < 4 || directDist > 12000) return null;
 
   const prefNorms = String(preferredRoadName || '')
     .split(/[/+,&]|\bog\b/i)
@@ -3449,10 +3450,10 @@ async function routeClosurePair(pA, pB, ways = [], preferredRoadName = '') {
   if (osmPath && osmPath.length >= 2) return osmPath;
 
   const directDist = distMeters(pA, pB);
-  const fwd = await snapClosureLineToRoad([pA, pB], 4500);
+  const fwd = await snapClosureLineToRoad([pA, pB], 12000);
   const fwdLen = fwd.length >= 2 ? polyLengthM(fwd, pA.lat) : Infinity;
   if (fwdLen > Math.max(directDist * 1.22, directDist + 28)) {
-    const rev = await snapClosureLineToRoad([pB, pA], 4500);
+    const rev = await snapClosureLineToRoad([pB, pA], 12000);
     const revLen = rev.length >= 2 ? polyLengthM(rev, pA.lat) : Infinity;
     if (rev.length >= 2 && revLen < fwdLen) {
       return [...rev].reverse();
@@ -3752,7 +3753,7 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
   const pStart = latLngPts[0];
   const pEnd = latLngPts[latLngPts.length - 1];
   const directDist = distMeters(pStart, pEnd);
-  if (directDist < 5 || directDist > 4500) return null;
+  if (directDist < 5 || directDist > 12000) return null;
 
   // Always start with clean 2-point routing (undirected OSM graph first, then bidirectional OSRM)
   // so noisy AI intermediate points never pull the closure into parking lots or parallel backstreet detours.
@@ -3910,7 +3911,7 @@ function healClosureSegments(validSegments, ways = []) {
 
 async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier = 'pro', fallbackKey = '') {
   const cfg = pickOsmGridConfig();
-  if (!cfg) return { ok: false, reason: 'strækningen er over 3,6 km' };
+  if (!cfg) return { ok: false, reason: 'strækningen er over 8 km' };
 
   // Compute center of Pass 1 closure (or marker center)
   let centerLat = state.lat;
@@ -3991,14 +3992,13 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     const snapped = await buildPreciseSegmentFromGround(seg, osmGrid, ground.o45Markers, sharedNodeIds);
     if (snapped && snapped.length >= 2) {
       const segLen = polyLengthM(snapped, snapped[0][0]);
-      if (segLen >= 5 && segLen <= 4500) {
+      if (segLen >= 5 && segLen <= 12000) {
         validSegments.push({ pts: snapped, len: segLen, road: String(seg.road || seg.roadName || '').trim() });
       }
     }
   }
 
-  // Fallback: if closedSegments couldn't snap (e.g. tight T-junction closure around one node),
-  // build road-snapped segments directly from the verified o45Markers on the OSM grid.
+  // Fallback: if closedSegments couldn't snap, build road-snapped segments directly from verified o45Markers
   const markerPts = (Array.isArray(ground.o45Markers) ? ground.o45Markers : [])
     .map((m) => {
       const x = Number(m?.x);
@@ -4016,27 +4016,53 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
       const snapped = await snapPass2Segment(markerPts, osmGrid.ways, info?.closedStreet || '');
       if (snapped && snapped.length >= 2) {
         const len = polyLengthM(snapped, snapped[0][0]);
-        if (len >= 5 && len <= 4500) {
+        if (len >= 5 && len <= 12000) {
           validSegments.push({ pts: snapped, len, road: info?.closedStreet || '' });
         }
       }
     } else {
-      // Cluster of 3+ O45 barriers (e.g. around a closed T-junction): connect each barrier to the nearest junction/center
-      const meanLat = markerPts.reduce((s, p) => s + p.lat, 0) / markerPts.length;
-      const meanLon = markerPts.reduce((s, p) => s + p.lon, 0) / markerPts.length;
-      const centroid = { lat: meanLat, lon: meanLon };
-      const nearestJunc = (osmGrid.junctions || [])
-        .map((j) => ({ j, d: distMeters(centroid, j) }))
-        .sort((a, b) => a.d - b.d)[0];
-      const hub = nearestJunc && nearestJunc.d <= 45 ? nearestJunc.j : centroid;
-      for (const mp of markerPts) {
-        const dHub = distMeters(mp, hub);
-        if (dHub < 4 || dHub > 250) continue;
-        const snapped = await snapPass2Segment([mp, hub], osmGrid.ways, mp.label || info?.closedStreet || '');
+      // Measure total marker span to distinguish tight T-junction clusters (<=250 m) from long highway corridors (>250 m)
+      let maxPairDist = 0;
+      let farA = markerPts[0];
+      let farB = markerPts[1];
+      for (let i = 0; i < markerPts.length; i++) {
+        for (let j = i + 1; j < markerPts.length; j++) {
+          const d = distMeters(markerPts[i], markerPts[j]);
+          if (d > maxPairDist) {
+            maxPairDist = d;
+            farA = markerPts[i];
+            farB = markerPts[j];
+          }
+        }
+      }
+      if (maxPairDist <= 250) {
+        // Tight intersection cluster (e.g. T-junction): connect each barrier into the junction hub
+        const meanLat = markerPts.reduce((s, p) => s + p.lat, 0) / markerPts.length;
+        const meanLon = markerPts.reduce((s, p) => s + p.lon, 0) / markerPts.length;
+        const centroid = { lat: meanLat, lon: meanLon };
+        const nearestJunc = (osmGrid.junctions || [])
+          .map((j) => ({ j, d: distMeters(centroid, j) }))
+          .sort((a, b) => a.d - b.d)[0];
+        const hub = nearestJunc && nearestJunc.d <= 45 ? nearestJunc.j : centroid;
+        for (const mp of markerPts) {
+          const dHub = distMeters(mp, hub);
+          if (dHub < 4 || dHub > 250) continue;
+          const snapped = await snapPass2Segment([mp, hub], osmGrid.ways, mp.label || info?.closedStreet || '');
+          if (snapped && snapped.length >= 2) {
+            const len = polyLengthM(snapped, snapped[0][0]);
+            if (len >= 4 && len <= 400) {
+              validSegments.push({ pts: snapped, len, road: mp.label || info?.closedStreet || '' });
+            }
+          }
+        }
+      } else {
+        // Long road/highway corridor: order markers end-to-end and snap the corridor along the road
+        const ordered = orderPointsEndToEnd(markerPts);
+        const snapped = await snapPass2Segment(ordered, osmGrid.ways, info?.closedStreet || '');
         if (snapped && snapped.length >= 2) {
           const len = polyLengthM(snapped, snapped[0][0]);
-          if (len >= 4 && len <= 400) {
-            validSegments.push({ pts: snapped, len, road: mp.label || info?.closedStreet || '' });
+          if (len >= 5 && len <= 12000) {
+            validSegments.push({ pts: snapped, len, road: info?.closedStreet || '' });
           }
         }
       }
@@ -4397,10 +4423,19 @@ $('btn-check').addEventListener('click', async () => {
   statusEl.classList.add('is-loading');
 
   try {
+    const baseRadius = Number($('radius-select')?.value) || 2500;
+    let halfSpanM = 0;
+    for (const seg of getAllClosureSegments()) {
+      for (const pt of seg) {
+        const d = distMeters({ lat: state.lat, lon: state.lon }, { lat: pt[0], lon: pt[1] });
+        if (d > halfSpanM) halfSpanM = d;
+      }
+    }
+    const effectiveRadius = Math.min(7000, Math.max(baseRadius, Math.ceil(halfSpanM + 800)));
     const payload = {
       lat: state.lat,
       lon: state.lon,
-      radius: Number($('radius-select')?.value) || 2500,
+      radius: effectiveRadius,
       closedSegment: state.closurePts,
       extraClosedSegments: state.extraClosureSegments,
       detourSegments: state.detourPts.length ? [state.detourPts] : [],
