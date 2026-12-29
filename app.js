@@ -7,7 +7,7 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229o';
+} from './shared-ai.js?v=20261229q';
 import {
   toMetersXY,
   polyLengthM,
@@ -2085,11 +2085,15 @@ function detectRedSignCluster(srcCanvas) {
     }
     if (!active.length) return null;
 
-    // Filter out isolated corner logos (> 10 grid cells from any other red sign cell) when we have a real cluster
+    // Exclude right-hand CAD legend column (x >= 0.78) when real red signs exist on the map area
     let kept = active;
-    if (active.length >= 3) {
-      const clustered = active.filter((a) =>
-        active.some((b) => b !== a && Math.hypot(a.gx - b.gx, a.gy - b.gy) <= 10)
+    const onMap = active.filter((p) => p.gx < G * 0.78);
+    if (onMap.length >= 2) kept = onMap;
+
+    // Filter out isolated corner logos (> 10 grid cells from any other red sign cell) when we have a real cluster
+    if (kept.length >= 3) {
+      const clustered = kept.filter((a) =>
+        kept.some((b) => b !== a && Math.hypot(a.gx - b.gx, a.gy - b.gy) <= 10)
       );
       if (clustered.length >= 2) kept = clustered;
     }
@@ -2109,14 +2113,14 @@ function detectRedSignCluster(srcCanvas) {
 
     const rawW = x1 - x0;
     const rawH = y1 - y0;
-    const padX = Math.max(0.09, rawW * 0.3);
-    const padY = Math.max(0.09, rawH * 0.3);
+    const padX = Math.max(0.07, rawW * 0.28);
+    const padY = Math.max(0.07, rawH * 0.28);
     x0 = Math.max(0, x0 - padX);
     x1 = Math.min(1, x1 + padX);
     y0 = Math.max(0, y0 - padY);
     y1 = Math.min(1, y1 + padY);
 
-    const minBox = 0.24;
+    const minBox = 0.18;
     if (x1 - x0 < minBox) {
       const mid = (x0 + x1) / 2;
       x0 = Math.max(0, mid - minBox / 2);
@@ -2131,7 +2135,7 @@ function detectRedSignCluster(srcCanvas) {
     const nw = x1 - x0;
     const nh = y1 - y0;
     const area = nw * nh;
-    if (area < 0.04 || area > 0.72) return null;
+    if (area < 0.025 || area > 0.72) return null;
     return { nx: x0, ny: y0, nw, nh };
   } catch {
     return null;
@@ -2145,7 +2149,7 @@ async function generateAutoCropForPdf(pdfPage, fullCanvas) {
     const baseVp = pdfPage.getViewport({ scale: 1 });
     const cropBaseW = sel.nw * baseVp.width;
     const cropBaseH = sel.nh * baseVp.height;
-    const scale = Math.max(2.5, Math.min(6, 1800 / Math.max(cropBaseW, cropBaseH, 1)));
+    const scale = Math.max(2.5, Math.min(8, 2000 / Math.max(cropBaseW, cropBaseH, 1)));
     const fullVp = pdfPage.getViewport({ scale });
     const outW = Math.max(1, Math.round(sel.nw * fullVp.width));
     const outH = Math.max(1, Math.round(sel.nh * fullVp.height));
@@ -3150,11 +3154,11 @@ async function fetchOsmRoadGraph(centerLat, centerLon, radiusM, meta, preferredS
   }
   if (!elements) return { ways: [], junctions: [] };
 
-  const skipHw = /^(footway|cycleway|path|steps|pedestrian|proposed|construction|bridleway|track)$/i;
+  const skipHw = /^(footway|cycleway|path|steps|proposed|construction|bridleway|track)$/i;
   const ways = elements.filter((e) => {
     const hw = e.tags?.highway || '';
     if (e.type !== 'way' || !hw || skipHw.test(hw)) return false;
-    if (hw === 'service' && !e.tags?.name) return false; // keep named service streets like Vaskerivej
+    if ((hw === 'service' || hw === 'pedestrian') && !e.tags?.name) return false; // keep named service & pedestrian streets (gågader)
     return Array.isArray(e.geometry) && e.geometry.length >= 2;
   });
 
@@ -3609,7 +3613,7 @@ function projectPairOntoOsmWay(pA, pB, ways, preferredRoadName = '') {
     const geom = w.geometry || [];
     if (geom.length < 2) continue;
     const hw = w.tags?.highway || '';
-    const isService = hw === 'service';
+    const isServiceOrPed = hw === 'service' || hw === 'pedestrian';
     const wPts = geom.map((g) => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]);
     const projA = distanceAlongPolyToPoint(wPts, [pA.lat, pA.lon], pA.lat);
     const projB = distanceAlongPolyToPoint(wPts, [pB.lat, pB.lon], pA.lat);
@@ -3618,7 +3622,7 @@ function projectPairOntoOsmWay(pA, pB, ways, preferredRoadName = '') {
     if (span < 4 || span > Math.max(directDist * 1.65, directDist + 60)) continue;
     const wNorm = normStreetName(w.tags?.name || '');
     const isPref = matchesPref(wNorm);
-    const score = projA.perpDist + projB.perpDist + (isService ? 35 : 0) - (isPref ? 16 : 0);
+    const score = projA.perpDist + projB.perpDist + (isServiceOrPed && !isPref ? 35 : 0) - (isPref ? 16 : 0);
     if (score < bestScore) {
       bestScore = score;
       const d0 = Math.min(projA.distAlong, projB.distAlong);
@@ -3684,11 +3688,12 @@ function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
     const geom = w.geometry || [];
     if (nodes.length < 2 || geom.length < 2) continue;
     const hw = w.tags?.highway || '';
-    const isService = hw === 'service';
+    const isServiceOrPed = hw === 'service' || hw === 'pedestrian';
     const isRoundabout = w.tags?.junction === 'roundabout';
     const wNorm = normStreetName(w.tags?.name || '');
     const isPref = matchesPref(wNorm);
-    const mult = isService ? 4.5 : isPref || isRoundabout ? 0.62 : prefNorms.length === 1 && wNorm ? 1.65 : 1.0;
+    const mult =
+      isServiceOrPed && !isPref ? 4.5 : isPref || isRoundabout ? 0.62 : prefNorms.length === 1 && wNorm ? 1.65 : 1.0;
 
     for (let i = 0; i < nodes.length; i++) {
       const nid = nodes[i];
@@ -3697,8 +3702,8 @@ function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
       if (!nodeCoords.has(nid)) {
         nodeCoords.set(nid, { lat: g.lat, lon: g.lon });
         nodePreferred.set(nid, false);
-        nodeServiceOnly.set(nid, isService);
-      } else if (!isService) {
+        nodeServiceOnly.set(nid, isServiceOrPed && !isPref);
+      } else if (!(isServiceOrPed && !isPref)) {
         nodeServiceOnly.set(nid, false);
       }
       if (isPref) nodePreferred.set(nid, true);
@@ -4347,6 +4352,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
 
   // Auto-widen across zoom levels (up to 2 steps):
   // - On explicit needsWiderMap: true from Gemini, always widen down to zoom 13 (~11 km x 11 km) with proportional shift.
+  // - On initial mapMatches: false at zoom >= 15 (e.g. wide rural overview map vs. zoomed-in OSM crop), retry once at zoom 14.
   // - On implicit markerNearEdge, only widen from zoom 17 -> 16 so town-center zoom 16 isn't degraded unnecessarily.
   let curZoom = cfg.zoom;
   let curLat = centerLat;
@@ -4360,12 +4366,21 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
         return Number.isFinite(x) && Number.isFinite(y) && (x < 55 || x > 945 || y < 55 || y > 945);
       });
     const explicitWider = Boolean(ground?.needsWiderMap);
+    const mismatchRetry = ground?.mapMatches === false && curZoom >= 15 && widenStep === 0;
     const wantsWider = explicitWider
       ? curZoom > 13
-      : ground?.mapMatches === true && markerNearEdge && curZoom >= 17;
+      : mismatchRetry || (ground?.mapMatches === true && markerNearEdge && curZoom >= 17);
     if (!wantsWider) break;
 
-    const nextZoom = curZoom >= 17 ? 16 : curZoom === 16 ? 14 : curZoom === 15 ? 14 : 13;
+    const nextZoom = mismatchRetry
+      ? 14
+      : curZoom >= 17
+        ? 16
+        : curZoom === 16
+          ? 14
+          : curZoom === 15
+            ? 14
+            : 13;
     const widerCfg = {
       zoom: nextZoom,
       spanTiles: 4,
