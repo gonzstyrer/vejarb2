@@ -224,6 +224,81 @@ export async function listGeminiFlashModels(apiKey) {
   return listGeminiModels(apiKey, 'flash');
 }
 
+const DKK_PER_USD = 6.9;
+
+export function estimateGeminiCostUsd(model, promptTokens = 0, outputTokens = 0) {
+  const name = String(model || '').toLowerCase();
+  const p = Math.max(0, Number(promptTokens) || 0);
+  const o = Math.max(0, Number(outputTokens) || 0);
+  let inPerM = 0.5;
+  let outPerM = 3.0;
+  if (/\bpro\b|-pro/.test(name) && !name.includes('flash')) {
+    const longCtx = p > 200000;
+    inPerM = longCtx ? 4.0 : 2.0;
+    outPerM = longCtx ? 18.0 : 12.0;
+  } else if (name.includes('lite')) {
+    inPerM = 0.1;
+    outPerM = 0.4;
+  } else if (name.includes('flash')) {
+    inPerM = 0.5;
+    outPerM = 3.0;
+  }
+  return (p * inPerM + o * outPerM) / 1_000_000;
+}
+
+export function formatUsageSummary(usages) {
+  const list = (Array.isArray(usages) ? usages : []).filter(Boolean);
+  if (!list.length) return '';
+  let totalIn = 0;
+  let totalOut = 0;
+  let totalThoughts = 0;
+  let totalUsd = 0;
+  let allFree = true;
+  for (const u of list) {
+    totalIn += Number(u.promptTokens) || 0;
+    totalOut += Number(u.outputTokens) || 0;
+    totalThoughts += Number(u.thoughtsTokens) || 0;
+    if (!u.isFreeFallback) {
+      allFree = false;
+      totalUsd += Number(u.costUsd) || 0;
+    }
+  }
+  if (!totalIn && !totalOut) return '';
+  const fmtInt = (n) => Math.round(n).toLocaleString('da-DK');
+  const thoughtPart = totalThoughts > 0 ? ` inkl. ${fmtInt(totalThoughts)} tænke` : '';
+  const tokenPart = `${fmtInt(totalIn)} ind · ${fmtInt(totalOut)} ud${thoughtPart}`;
+  if (allFree) {
+    return `0 kr. (gratis backup-nøgle · ${tokenPart})`;
+  }
+  const dkk = totalUsd * DKK_PER_USD;
+  const priceText =
+    dkk < 0.01
+      ? '< 1 øre'
+      : dkk < 1
+        ? `ca. ${Math.round(dkk * 100)} øre`
+        : `ca. ${dkk.toFixed(2).replace('.', ',')} kr.`;
+  return `${priceText} (${tokenPart})`;
+}
+
+function extractUsage(data, model) {
+  const u = data?.usageMetadata;
+  if (!u || typeof u !== 'object') return null;
+  const promptTokens = Number(u.promptTokenCount) || 0;
+  const candidatesTokens = Number(u.candidatesTokenCount) || 0;
+  const thoughtsTokens = Number(u.thoughtsTokenCount) || 0;
+  const totalTokens = Number(u.totalTokenCount) || promptTokens + candidatesTokens + thoughtsTokens;
+  const outputTokens = Math.max(candidatesTokens + thoughtsTokens, Math.max(0, totalTokens - promptTokens));
+  return {
+    model,
+    promptTokens,
+    outputTokens,
+    thoughtsTokens,
+    totalTokens,
+    costUsd: estimateGeminiCostUsd(model, promptTokens, outputTokens),
+    isFreeFallback: false,
+  };
+}
+
 function parseJsonResponseText(rawText) {
   const cleaned = String(rawText || '{}')
     .trim()
@@ -293,6 +368,8 @@ async function runGeminiAttemptLoop({
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           parsed._model = model;
           parsed._fellBack = tier === 'pro' && !isProModel;
+          const usage = extractUsage(data, model);
+          if (usage) parsed._usage = usage;
         }
         return { ok: true, parsed };
       } catch (parseErr) {
@@ -372,6 +449,10 @@ export async function callGeminiGenerate({
       if (res.parsed && typeof res.parsed === 'object' && !Array.isArray(res.parsed)) {
         res.parsed._usedFallbackKey = true;
         res.parsed._fellBack = tier === 'pro';
+        if (res.parsed._usage) {
+          res.parsed._usage.isFreeFallback = true;
+          res.parsed._usage.costUsd = 0;
+        }
       }
       return res.parsed;
     }
@@ -403,6 +484,10 @@ export async function callGeminiGenerate({
       if (backup.parsed && typeof backup.parsed === 'object' && !Array.isArray(backup.parsed)) {
         backup.parsed._usedFallbackKey = true;
         backup.parsed._fellBack = true;
+        if (backup.parsed._usage) {
+          backup.parsed._usage.isFreeFallback = true;
+          backup.parsed._usage.costUsd = 0;
+        }
       }
       return backup.parsed;
     }

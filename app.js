@@ -6,7 +6,8 @@ import {
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
-} from './shared-ai.js?v=20261229i';
+  formatUsageSummary,
+} from './shared-ai.js?v=20261229j';
 import {
   toMetersXY,
   polyLengthM,
@@ -2362,6 +2363,7 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
     }
 
     state.aiInfo = info;
+    info._usages = info?._usage ? [info._usage] : [];
     state.groundWarning = '';
     const warnings = [];
     if (info?._usedFallbackKey && info?._model) {
@@ -2387,6 +2389,9 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
           fallbackKey
         );
         if (groundRes?.model) info._pass2Model = groundRes.model;
+        if (Array.isArray(groundRes?.usages) && groundRes.usages.length) {
+          info._usages.push(...groundRes.usages);
+        }
         if (groundRes?.usedFallbackKey && groundRes?.model) {
           warnings.push(`Brugte gratis backup-nøgle i kortmatch (${groundRes.model})`);
         } else if (groundRes?.fellBack && groundRes?.model) {
@@ -2442,6 +2447,7 @@ function renderAiBox(info, labelPrefix, locatedVia = '', warningMsg = '') {
   if (info._model) modelParts.push(`${info._model} (trin 1)`);
   if (info._pass2Model) modelParts.push(`${info._pass2Model} (kortmatch)`);
   const modelText = modelParts.join(' · ');
+  const usageText = formatUsageSummary(info._usages || (info._usage ? [info._usage] : []));
   const rows = [
     info.title ? `<div><b>Plan:</b> ${escapeHtml(info.title)}</div>` : '',
     info.address ? `<div><b>Adresse:</b> ${escapeHtml(info.address)}</div>` : '',
@@ -2452,6 +2458,7 @@ function renderAiBox(info, labelPrefix, locatedVia = '', warningMsg = '') {
     info.blindVejInfo ? `<div><b>Blind vej:</b> ${escapeHtml(info.blindVejInfo)}</div>` : '',
     signsText ? `<div><b>Fundne skilte:</b> ${escapeHtml(signsText)}</div>` : '',
     modelText ? `<div><b>AI-model:</b> ${escapeHtml(modelText)}</div>` : '',
+    usageText ? `<div><b>AI-forbrug:</b> ${escapeHtml(usageText)}</div>` : '',
     `<div><b>Kortpunkt:</b> ${escapeHtml(locSummary)}</div>`,
   ].filter(Boolean);
   const warningHtml = warningMsg
@@ -3725,7 +3732,9 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   let osmGrid = await buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets);
   if (!osmGrid) return { ok: false, reason: 'kunne ikke hente OpenStreetMap-kortfliser' };
 
+  const pass2Usages = [];
   let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress, tier, fallbackKey);
+  if (ground?._usage) pass2Usages.push(ground._usage);
 
   // Only auto-widen from zoom 17 -> zoom 16 (~1.3 km x 1.3 km). Never degrade zoom 16 -> zoom 15
   // (at zoom 15, town-center badges become cluttered and free coordinates lose street-level precision).
@@ -3751,6 +3760,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     const widerGrid = await buildOsmGridReference(retryLat, retryLon, widerCfg, preferredStreets);
     if (widerGrid) {
       const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier, fallbackKey);
+      if (widerGround?._usage) pass2Usages.push(widerGround._usage);
       if (widerGround && widerGround.mapMatches === true && Array.isArray(widerGround.closedSegments) && widerGround.closedSegments.length) {
         osmGrid = widerGrid;
         ground = widerGround;
@@ -3763,10 +3773,10 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   const usedFallbackKey = Boolean(ground?._usedFallbackKey);
 
   if (!ground || ground.mapMatches !== true) {
-    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert', model: usedModel, fellBack, usedFallbackKey };
+    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert', model: usedModel, fellBack, usedFallbackKey, usages: pass2Usages };
   }
   if (!Array.isArray(ground.closedSegments) || !ground.closedSegments.length) {
-    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet', model: usedModel, fellBack, usedFallbackKey };
+    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet', model: usedModel, fellBack, usedFallbackKey, usages: pass2Usages };
   }
 
   // Detect internal/shared junction nodes referenced by 2+ closed segments so we never carve artificial 14 m gaps into them
@@ -3794,7 +3804,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   }
 
   if (!validSegments.length) {
-    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet', model: usedModel, fellBack };
+    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet', model: usedModel, fellBack, usedFallbackKey, usages: pass2Usages };
   }
   validSegments = healClosureSegments(validSegments, osmGrid.ways);
   validSegments.sort((a, b) => b.len - a.len);
@@ -3830,6 +3840,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     model: usedModel,
     fellBack,
     usedFallbackKey,
+    usages: pass2Usages,
     notes: String(ground.notes || '').trim(),
     o45Markers: Array.isArray(ground.o45Markers) ? ground.o45Markers : [],
   };

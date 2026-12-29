@@ -8,6 +8,8 @@ import {
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
   buildVisualGroundPrompt,
+  estimateGeminiCostUsd,
+  formatUsageSummary,
 } from '../shared-ai.js';
 import {
   decodePoly,
@@ -177,6 +179,18 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(sharedSrc.includes('customtools'), 'shared-ai.js skal filtrere customtools-specialmodeller fra');
   assert.ok(sharedSrc.includes('fallbackApiKey'), 'shared-ai.js skal understøtte gratis backup API-nøgle');
   assert.ok(!sharedSrc.includes('gemini-2.5-flash'), 'shared-ai.js må ikke have udgåede 2.5-flash fallbacks');
+  const proUsd = estimateGeminiCostUsd('gemini-3.1-pro-preview', 5000, 5000);
+  const flashUsd = estimateGeminiCostUsd('gemini-3-flash-preview', 5000, 5000);
+  assert.ok(Math.abs(proUsd - 0.07) < 0.0001, `Forventede $0.07 for Pro, fik ${proUsd}`);
+  assert.ok(Math.abs(flashUsd - 0.0175) < 0.0001, `Forventede $0.0175 for Flash, fik ${flashUsd}`);
+  const summaryPaid = formatUsageSummary([
+    { promptTokens: 5000, outputTokens: 5000, thoughtsTokens: 4000, costUsd: proUsd, isFreeFallback: false },
+  ]);
+  assert.ok(summaryPaid.includes('øre') && summaryPaid.includes('tænke'), `Uventet pris-format: ${summaryPaid}`);
+  const summaryFree = formatUsageSummary([
+    { promptTokens: 3000, outputTokens: 1500, thoughtsTokens: 0, costUsd: 0, isFreeFallback: true },
+  ]);
+  assert.ok(summaryFree.startsWith('0 kr.'), `Forventede 0 kr. for gratis backup, fik ${summaryFree}`);
 });
 
 console.log('\n=== 4. Geometri-enhedstests (shared-routes.js) ===');
