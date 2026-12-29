@@ -144,9 +144,17 @@ Svar KUN med ren JSON:
 }`;
 }
 
-let cachedAllModels = null;
-let cachedModelsKey = '';
-const unavailableModels = new Set();
+const modelsCacheByKey = new Map();
+const unavailableByKey = new Map();
+
+function getUnavailableSet(key) {
+  let set = unavailableByKey.get(key);
+  if (!set) {
+    set = new Set();
+    unavailableByKey.set(key, set);
+  }
+  return set;
+}
 
 function parseGeminiVersion(name) {
   const s = String(name || '');
@@ -158,15 +166,12 @@ function parseGeminiVersion(name) {
 
 export async function listGeminiModels(apiKey, tier = 'pro') {
   const key = String(apiKey || '').trim();
-  if (key && key !== cachedModelsKey) {
-    cachedAllModels = null;
-    cachedModelsKey = key;
-    unavailableModels.clear();
-  }
+  const unavailableModels = getUnavailableSet(key);
   const proFallback = ['gemini-pro-latest', 'gemini-flash-latest', 'gemini-3.5-flash-lite'];
   const flashFallback = ['gemini-flash-latest', 'gemini-3.5-flash-lite', 'gemini-pro-latest'];
   const fallback = tier === 'flash' ? flashFallback : proFallback;
 
+  let cachedAllModels = modelsCacheByKey.get(key) || null;
   if (!cachedAllModels && key) {
     try {
       const resp = await fetch(
@@ -180,9 +185,10 @@ export async function listGeminiModels(apiKey, tier = 'pro') {
               Array.isArray(m.supportedGenerationMethods) &&
               m.supportedGenerationMethods.includes('generateContent') &&
               /gemini/i.test(m.name) &&
-              !/image|tts|audio|live|omni|embedding|aqa|robotics|computer-use|vision/i.test(m.name)
+              !/image|tts|audio|live|omni|embedding|aqa|robotics|computer-use|vision|customtools/i.test(m.name)
           )
           .map((m) => m.name.replace(/^models\//, ''));
+        modelsCacheByKey.set(key, cachedAllModels);
       }
     } catch {}
   }
@@ -227,18 +233,16 @@ function parseJsonResponseText(rawText) {
   return JSON.parse(cleaned || '{}');
 }
 
-export async function callGeminiGenerate({
-  apiKey,
+async function runGeminiAttemptLoop({
+  key,
   parts,
-  tier = 'pro',
+  tier,
   onProgress,
   timeoutMs,
-  maxModels = 6,
+  maxModels,
+  progressSuffix = '',
 }) {
-  const key = String(apiKey || '').trim();
-  if (!key) {
-    throw new Error('Ingen Gemini API-nøgle angivet.');
-  }
+  const unavailableModels = getUnavailableSet(key);
   const effectiveTimeout = timeoutMs || (tier === 'pro' ? 120000 : 45000);
   const bodyStr = JSON.stringify({
     contents: [{ parts }],
@@ -248,11 +252,15 @@ export async function callGeminiGenerate({
   const models = await listGeminiModels(key, tier);
   const attempts = [];
   let realAttempts = 0;
+  let sawPaymentOrQuota = false;
+  let skipProAfter402 = false;
 
   for (const model of models) {
     if (unavailableModels.has(model)) continue;
+    const isProModel = /\bpro\b|-pro/i.test(model) && !/flash/i.test(model);
+    if (skipProAfter402 && isProModel) continue;
     if (realAttempts >= maxModels) break;
-    if (onProgress) onProgress(model);
+    if (onProgress) onProgress(`${model}${progressSuffix}`);
     let resp;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
@@ -284,9 +292,9 @@ export async function callGeminiGenerate({
         const parsed = parseJsonResponseText(rawText);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           parsed._model = model;
-          parsed._fellBack = tier === 'pro' && !/\bpro\b|-pro/i.test(model);
+          parsed._fellBack = tier === 'pro' && !isProModel;
         }
-        return parsed;
+        return { ok: true, parsed };
       } catch (parseErr) {
         realAttempts++;
         attempts.push(`${model}: ugyldigt JSON-svar (${parseErr.message})`);
@@ -304,13 +312,102 @@ export async function callGeminiGenerate({
       attempts.push(`${model}: HTTP 404 (ikke tilgængelig)`);
       continue;
     }
-    if (![429, 500, 503, 504].includes(resp.status)) {
-      throw new Error(detail);
+    if (resp.status === 402) {
+      sawPaymentOrQuota = true;
+      realAttempts++;
+      attempts.push(`${model}: HTTP 402${errMsg ? ` (${errMsg.slice(0, 140)})` : ' (manglende kredit)'}`);
+      if (isProModel) {
+        // Pro failed due to depleted credits — skip remaining Pro models and test if a Flash model works
+        skipProAfter402 = true;
+        continue;
+      }
+      // Flash also returned 402 -> whole project has no credits left
+      break;
     }
+    if (![429, 500, 503, 504].includes(resp.status)) {
+      return { ok: false, fatal: true, error: detail, sawPaymentOrQuota };
+    }
+    if (resp.status === 429) sawPaymentOrQuota = true;
     realAttempts++;
     attempts.push(`${model}: HTTP ${resp.status}${errMsg ? ` (${errMsg.slice(0, 120)})` : ''}`);
   }
+
   const realErrs = attempts.filter((a) => !a.includes('HTTP 404'));
   const summary = (realErrs.length ? realErrs : attempts).slice(0, 4).join(' · ');
-  throw new Error(summary || 'Ingen tilgængelig Gemini-model fundet.');
+  return {
+    ok: false,
+    fatal: false,
+    error: summary || 'Ingen tilgængelig Gemini-model fundet.',
+    sawPaymentOrQuota,
+  };
+}
+
+export async function callGeminiGenerate({
+  apiKey,
+  fallbackApiKey = '',
+  parts,
+  tier = 'pro',
+  onProgress,
+  timeoutMs,
+  maxModels = 6,
+}) {
+  const key = String(apiKey || '').trim();
+  const fbKey = String(fallbackApiKey || '').trim();
+  if (!key && !fbKey) {
+    throw new Error('Ingen Gemini API-nøgle angivet.');
+  }
+
+  // If only the free backup key is configured, run directly on it with Flash
+  if (!key && fbKey) {
+    const res = await runGeminiAttemptLoop({
+      key: fbKey,
+      parts,
+      tier: 'flash',
+      onProgress,
+      timeoutMs,
+      maxModels,
+      progressSuffix: ' (gratis backup-nøgle)',
+    });
+    if (res.ok) {
+      if (res.parsed && typeof res.parsed === 'object' && !Array.isArray(res.parsed)) {
+        res.parsed._usedFallbackKey = true;
+        res.parsed._fellBack = tier === 'pro';
+      }
+      return res.parsed;
+    }
+    throw new Error(res.error);
+  }
+
+  const primary = await runGeminiAttemptLoop({
+    key,
+    parts,
+    tier,
+    onProgress,
+    timeoutMs,
+    maxModels,
+  });
+  if (primary.ok) return primary.parsed;
+
+  // Automatic fallback to free-tier backup key on 402 (depleted credits) or 429 (quota/rate limit)
+  if (primary.sawPaymentOrQuota && fbKey && fbKey !== key) {
+    const backup = await runGeminiAttemptLoop({
+      key: fbKey,
+      parts,
+      tier: 'flash',
+      onProgress,
+      timeoutMs: timeoutMs || 45000,
+      maxModels,
+      progressSuffix: ' (gratis backup-nøgle)',
+    });
+    if (backup.ok) {
+      if (backup.parsed && typeof backup.parsed === 'object' && !Array.isArray(backup.parsed)) {
+        backup.parsed._usedFallbackKey = true;
+        backup.parsed._fellBack = true;
+      }
+      return backup.parsed;
+    }
+    throw new Error(`Primær nøgle fejlede (${primary.error}) · Gratis backup-nøgle fejlede (${backup.error})`);
+  }
+
+  throw new Error(primary.error);
 }

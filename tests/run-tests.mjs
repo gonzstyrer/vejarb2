@@ -100,6 +100,7 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
     'plan-compare-pane',
     'btn-close-split',
     'ai-mode-select',
+    'gemini-fallback-key-input',
     'btn-run-ai',
     'ai-box',
     'closure-confirm-box',
@@ -173,6 +174,8 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(sharedSrc.includes('temperature: 0'), 'shared-ai.js skal bruge temperature: 0');
   assert.ok(sharedSrc.includes('gemini-pro-latest'), 'shared-ai.js skal understøtte Pro-modeller');
   assert.ok(sharedSrc.includes('unavailableModels'), 'shared-ai.js skal huske og springe 404-modeller over');
+  assert.ok(sharedSrc.includes('customtools'), 'shared-ai.js skal filtrere customtools-specialmodeller fra');
+  assert.ok(sharedSrc.includes('fallbackApiKey'), 'shared-ai.js skal understøtte gratis backup API-nøgle');
   assert.ok(!sharedSrc.includes('gemini-2.5-flash'), 'shared-ai.js må ikke have udgåede 2.5-flash fallbacks');
 });
 

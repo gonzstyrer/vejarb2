@@ -84,9 +84,19 @@ function readJsonBody(req, limitBytes = 15 * 1024 * 1024) {
   });
 }
 
-async function analyzePlanWithGemini({ imageBase64, mimeType, cropBase64, cropMime, extractedText, modelTier = 'pro', apiKey }) {
+async function analyzePlanWithGemini({
+  imageBase64,
+  mimeType,
+  cropBase64,
+  cropMime,
+  extractedText,
+  modelTier = 'pro',
+  apiKey,
+  fallbackApiKey = '',
+}) {
   const key = (apiKey || process.env.GEMINI_API_KEY || '').trim();
-  if (!key) throw new Error('Ingen Gemini API-nøgle angivet.');
+  const fbKey = String(fallbackApiKey || '').trim();
+  if (!key && !fbKey) throw new Error('Ingen Gemini API-nøgle angivet.');
 
   const tier = modelTier === 'flash' ? 'flash' : 'pro';
   const prompt = buildAnalyzePlanPrompt({
@@ -100,7 +110,7 @@ async function analyzePlanWithGemini({ imageBase64, mimeType, cropBase64, cropMi
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
-  return callGeminiGenerate({ apiKey: key, parts, tier, maxModels: 6 });
+  return callGeminiGenerate({ apiKey: key, fallbackApiKey: fbKey, parts, tier, maxModels: 6 });
 }
 
 export function createVejarbServer() {
@@ -138,7 +148,8 @@ export function createVejarbServer() {
       try {
         const body = await readJsonBody(req);
         const apiKey = req.headers['x-gemini-key'] || '';
-        const result = await analyzePlanWithGemini({ ...body, apiKey });
+        const fallbackApiKey = req.headers['x-gemini-fallback-key'] || '';
+        const result = await analyzePlanWithGemini({ ...body, apiKey, fallbackApiKey });
         return sendJson(res, 200, result);
       } catch (err) {
         return sendJson(res, 500, { error: err.message });
@@ -149,7 +160,8 @@ export function createVejarbServer() {
       try {
         const body = await readJsonBody(req);
         const key = (req.headers['x-gemini-key'] || process.env.GEMINI_API_KEY || '').trim();
-        if (!key) return sendJson(res, 400, { error: 'Ingen Gemini API-nøgle angivet.' });
+        const fbKey = String(req.headers['x-gemini-fallback-key'] || '').trim();
+        if (!key && !fbKey) return sendJson(res, 400, { error: 'Ingen Gemini API-nøgle angivet.' });
         const parts = [
           { text: body.prompt || '' },
           { inline_data: { mime_type: body.mimeType || 'image/jpeg', data: body.imageBase64 } },
@@ -159,7 +171,7 @@ export function createVejarbServer() {
         }
         parts.push({ inline_data: { mime_type: body.osmMime || 'image/jpeg', data: body.osmBase64 } });
         const tier = body.modelTier === 'flash' ? 'flash' : 'pro';
-        const result = await callGeminiGenerate({ apiKey: key, parts, tier, maxModels: 5 });
+        const result = await callGeminiGenerate({ apiKey: key, fallbackApiKey: fbKey, parts, tier, maxModels: 5 });
         return sendJson(res, 200, result);
       } catch (err) {
         return sendJson(res, 500, { error: err.message });

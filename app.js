@@ -6,7 +6,7 @@ import {
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
-} from './shared-ai.js?v=20261229f';
+} from './shared-ai.js?v=20261229i';
 import {
   toMetersXY,
   polyLengthM,
@@ -15,6 +15,7 @@ import {
 } from './shared-routes.js?v=20261229a';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
+const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
 const AI_MODE_STORAGE = 'vejarb_ai_mode';
 const CORRECTIONS_STORAGE = 'vejarb_saved_corrections';
 const MAX_SAVED_CORRECTIONS = 100;
@@ -2274,7 +2275,8 @@ async function handleFile(file) {
 
   // Show AI analysis button if a key is available (user can fill in extra info first)
   const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-  if (localKey || state.hasServerGeminiKey) {
+  const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
+  if (localKey || fallbackKey || state.hasServerGeminiKey) {
     $('ai-action-row').classList.remove('hidden');
     setStatus('Skilteplan indlæst. Tilføj evt. yderligere info og klik "Analysér skilteplan med Gemini".');
   } else {
@@ -2285,7 +2287,8 @@ async function handleFile(file) {
 $('btn-run-ai').addEventListener('click', async () => {
   if (!state.imageBase64) return;
   const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-  if (!localKey && !state.hasServerGeminiKey) {
+  const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
+  if (!localKey && !fallbackKey && !state.hasServerGeminiKey) {
     $('settings-dialog').showModal();
     return;
   }
@@ -2295,7 +2298,7 @@ $('btn-run-ai').addEventListener('click', async () => {
   btn.classList.add('is-loading');
   btn.textContent = 'Analyserer med Gemini...';
   try {
-    await runAiAnalysis(localKey);
+    await runAiAnalysis(localKey, fallbackKey);
   } finally {
     btn.disabled = false;
     btn.classList.remove('is-loading');
@@ -2303,7 +2306,7 @@ $('btn-run-ai').addEventListener('click', async () => {
   }
 });
 
-async function runAiAnalysis(localKey) {
+async function runAiAnalysis(localKey, fallbackKey = '') {
   const aiBox = $('ai-box');
   aiBox.textContent = '🤖 Analyserer skilteplan med Gemini...';
   aiBox.classList.remove('hidden');
@@ -2329,6 +2332,7 @@ async function runAiAnalysis(localKey) {
         headers: {
           'content-type': 'application/json',
           ...(localKey ? { 'x-gemini-key': localKey } : {}),
+          ...(fallbackKey ? { 'x-gemini-fallback-key': fallbackKey } : {}),
         },
         body: JSON.stringify({
           imageBase64: state.imageBase64,
@@ -2352,14 +2356,17 @@ async function runAiAnalysis(localKey) {
         },
         effCropBase64,
         effCropMime,
-        pass1Tier
+        pass1Tier,
+        fallbackKey
       );
     }
 
     state.aiInfo = info;
     state.groundWarning = '';
     const warnings = [];
-    if (info?._fellBack && info?._model) {
+    if (info?._usedFallbackKey && info?._model) {
+      warnings.push(`Brugte gratis backup-nøgle i trin 1 (${info._model})`);
+    } else if (info?._fellBack && info?._model) {
       warnings.push(`Pro-model utilgængelig i trin 1 — brugte ${info._model}`);
     }
     let locatedVia = await locateFromAiInfo(info);
@@ -2367,7 +2374,7 @@ async function runAiAnalysis(localKey) {
     let groundMeta = null;
 
     // Pass 2: Visual Map Grounding against a real stitched OpenStreetMap tile image with 0-1000 coordinate grid
-    if (locatedVia && (localKey || state.hasServerGeminiKey)) {
+    if (locatedVia && (localKey || fallbackKey || state.hasServerGeminiKey)) {
       try {
         aiBox.textContent = '🗺️ Finjusterer spærring mod OpenStreetMap-kort...';
         const groundRes = await refineClosureWithOsmVisualGround(
@@ -2376,10 +2383,13 @@ async function runAiAnalysis(localKey) {
           (msg) => {
             aiBox.textContent = msg;
           },
-          pass2Tier
+          pass2Tier,
+          fallbackKey
         );
         if (groundRes?.model) info._pass2Model = groundRes.model;
-        if (groundRes?.fellBack && groundRes?.model) {
+        if (groundRes?.usedFallbackKey && groundRes?.model) {
+          warnings.push(`Brugte gratis backup-nøgle i kortmatch (${groundRes.model})`);
+        } else if (groundRes?.fellBack && groundRes?.model) {
           warnings.push(`Pro-model utilgængelig i kortmatch — brugte ${groundRes.model}`);
         }
         if (groundRes?.ok && groundRes.label) {
@@ -2525,7 +2535,8 @@ async function callGeminiDirect(
   onProgress,
   cropBase64 = null,
   cropMime = 'image/jpeg',
-  tier = 'pro'
+  tier = 'pro',
+  fallbackApiKey = ''
 ) {
   const prompt = buildAnalyzePlanPrompt({
     hasCrop: Boolean(cropBase64),
@@ -2538,7 +2549,7 @@ async function callGeminiDirect(
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
-  return callGeminiGenerate({ apiKey, parts, tier, onProgress, maxModels: 6 });
+  return callGeminiGenerate({ apiKey, fallbackApiKey, parts, tier, onProgress, maxModels: 6 });
 }
 
 // =========================================================================
@@ -3457,7 +3468,7 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
   return null;
 }
 
-async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 'pro') {
+async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 'pro', fallbackApiKey = '') {
   const effCropBase64 = state.cropBase64 || state.autoCropBase64;
   const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
   const prompt = buildVisualGroundPrompt({
@@ -3471,6 +3482,7 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 
       headers: {
         'content-type': 'application/json',
         ...(apiKey ? { 'x-gemini-key': apiKey } : {}),
+        ...(fallbackApiKey ? { 'x-gemini-fallback-key': fallbackApiKey } : {}),
       },
       body: JSON.stringify({
         imageBase64: state.imageBase64,
@@ -3505,6 +3517,7 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 
 
   return callGeminiGenerate({
     apiKey,
+    fallbackApiKey,
     parts,
     tier,
     onProgress: (model) => {
@@ -3694,7 +3707,7 @@ function healClosureSegments(validSegments, ways = []) {
   return segs;
 }
 
-async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier = 'pro') {
+async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier = 'pro', fallbackKey = '') {
   const cfg = pickOsmGridConfig();
   if (!cfg) return { ok: false, reason: 'strækningen er over 3,6 km' };
 
@@ -3712,7 +3725,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   let osmGrid = await buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets);
   if (!osmGrid) return { ok: false, reason: 'kunne ikke hente OpenStreetMap-kortfliser' };
 
-  let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress, tier);
+  let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress, tier, fallbackKey);
 
   // Only auto-widen from zoom 17 -> zoom 16 (~1.3 km x 1.3 km). Never degrade zoom 16 -> zoom 15
   // (at zoom 15, town-center badges become cluttered and free coordinates lose street-level precision).
@@ -3737,7 +3750,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     if (onProgress) onProgress('🗺️ Udvider OpenStreetMap-kortet for at få hele spærringen med...');
     const widerGrid = await buildOsmGridReference(retryLat, retryLon, widerCfg, preferredStreets);
     if (widerGrid) {
-      const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier);
+      const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier, fallbackKey);
       if (widerGround && widerGround.mapMatches === true && Array.isArray(widerGround.closedSegments) && widerGround.closedSegments.length) {
         osmGrid = widerGrid;
         ground = widerGround;
@@ -3747,12 +3760,13 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
 
   const usedModel = ground?._model || '';
   const fellBack = Boolean(ground?._fellBack);
+  const usedFallbackKey = Boolean(ground?._usedFallbackKey);
 
   if (!ground || ground.mapMatches !== true) {
-    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert', model: usedModel, fellBack };
+    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert', model: usedModel, fellBack, usedFallbackKey };
   }
   if (!Array.isArray(ground.closedSegments) || !ground.closedSegments.length) {
-    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet', model: usedModel, fellBack };
+    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet', model: usedModel, fellBack, usedFallbackKey };
   }
 
   // Detect internal/shared junction nodes referenced by 2+ closed segments so we never carve artificial 14 m gaps into them
@@ -3815,6 +3829,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     label,
     model: usedModel,
     fellBack,
+    usedFallbackKey,
     notes: String(ground.notes || '').trim(),
     o45Markers: Array.isArray(ground.o45Markers) ? ground.o45Markers : [],
   };
@@ -4438,6 +4453,8 @@ window.addEventListener('storage', (e) => {
 // Settings modal
 $('btn-settings').addEventListener('click', () => {
   $('gemini-key-input').value = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  const fbInput = $('gemini-fallback-key-input');
+  if (fbInput) fbInput.value = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
   const modeSel = $('ai-mode-select');
   if (modeSel) modeSel.value = getAiMode();
   renderCorrectionsList();
@@ -4458,13 +4475,16 @@ $('btn-save-settings').addEventListener('click', () => {
   const val = $('gemini-key-input').value.trim();
   if (val) localStorage.setItem(GEMINI_KEY_STORAGE, val);
   else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  const fbVal = ($('gemini-fallback-key-input')?.value || '').trim();
+  if (fbVal) localStorage.setItem(GEMINI_FALLBACK_KEY_STORAGE, fbVal);
+  else localStorage.removeItem(GEMINI_FALLBACK_KEY_STORAGE);
   const modeSel = $('ai-mode-select');
   if (modeSel && ['pro', 'balanced', 'flash'].includes(modeSel.value)) {
     try {
       localStorage.setItem(AI_MODE_STORAGE, modeSel.value);
     } catch {}
   }
-  if (state.imageBase64 && (val || state.hasServerGeminiKey)) {
+  if (state.imageBase64 && (val || fbVal || state.hasServerGeminiKey)) {
     $('ai-action-row').classList.remove('hidden');
   } else {
     $('ai-action-row').classList.add('hidden');

@@ -157,20 +157,20 @@
           <div id="ai-box" class="ai-box hidden"></div>
 
           <details class="copilot-bridge">
-            <summary>💼 Brug M365 Copilot (uden API-nøgle)</summary>
+            <summary>💬 Brug Gemini / M365 Copilot (uden API-nøgle)</summary>
             <div class="copilot-bridge-body">
               <p class="muted">
-                Upload skilteplanen i <strong>M365 Copilot</strong>, kopiér prompten herunder, og indsæt Copilots svar:
+                Upload skilteplanen i <strong>gemini.google.com</strong> (dit Gemini Pro-abonnement) eller <strong>M365 Copilot</strong>, kopiér prompten herunder, og indsæt svaret:
               </p>
               <div class="copilot-actions">
                 <button id="btn-copy-copilot-prompt" class="btn btn-small btn-secondary" type="button">
-                  📋 Kopiér prompt til M365 Copilot
+                  📋 Kopiér prompt til Gemini / Copilot
                 </button>
               </div>
               <textarea
                 id="copilot-paste-input"
                 rows="3"
-                placeholder='Indsæt svaret fra M365 Copilot her (JSON eller tekst med koordinater)...'
+                placeholder='Indsæt JSON-svaret fra Gemini eller M365 Copilot her...'
               ></textarea>
               <button id="btn-apply-copilot" class="btn btn-small btn-primary" type="button">
                 Indlæs Copilot-svar
@@ -261,8 +261,12 @@
           Indtast din <strong>Gemini API-nøgle</strong>, så appen automatisk kan aflæse vejnavne, O45-skilte og spærringer direkte fra uploadede PDF- og billed-skilteplaner. Nøglen gemmes kun lokalt i din browser.
         </p>
         <div class="form-row">
-          <label for="gemini-key-input">Gemini API-nøgle (valgfri)</label>
+          <label for="gemini-key-input">Gemini API-nøgle (primær — fx med billing)</label>
           <input id="gemini-key-input" type="password" placeholder="AIza..." />
+        </div>
+        <div class="form-row">
+          <label for="gemini-fallback-key-input">Gratis backup API-nøgle (valgfri — bruges automatisk ved 402/429)</label>
+          <input id="gemini-fallback-key-input" type="password" placeholder="AIza... (fra AI Studio Free Tier-projekt uden billing)" />
         </div>
         <div class="form-row">
           <label for="ai-mode-select">AI-præcision (Gemini-model)</label>
@@ -324,6 +328,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229h"></script>
+    <script type="module" src="app.js?v=20261229i"></script>
   </body>
 </html>
