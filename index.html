@@ -27,7 +27,7 @@
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229h" />
+    <link rel="stylesheet" href="styles.css?v=20261229n" />
   </head>
   <body>
     <header class="topbar">
@@ -71,6 +71,11 @@
           <span class="muted split-hint">Scroll for zoom · Træk for at panorere · Dobbeltklik for 2× zoom</span>
         </div>
         <div class="split-compare-actions">
+          <div id="split-plan-pager" class="zoom-group hidden" role="group" aria-label="Skift mellem uploadede kort">
+            <button id="btn-split-prev" class="btn btn-small btn-secondary" type="button" title="Forrige kort (←)">‹</button>
+            <span id="split-plan-index" class="zoom-readout">1 / 1</span>
+            <button id="btn-split-next" class="btn btn-small btn-secondary" type="button" title="Næste kort (→)">›</button>
+          </div>
           <div class="zoom-group" role="group" aria-label="Zoom i skilteplan">
             <button id="btn-plan-zoom-out" class="btn btn-small btn-secondary" type="button" title="Zoom ud">−</button>
             <span id="plan-zoom-readout" class="zoom-readout">100%</span>
@@ -103,12 +108,12 @@
             <span class="step-badge">1</span>
             <h2>Upload skilteplan (PDF eller billede)</h2>
           </div>
-          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Træk PDF eller billede hertil">
-            <input id="file-input" type="file" accept="application/pdf,image/*" hidden />
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Træk en eller flere PDF'er eller billeder hertil">
+            <input id="file-input" type="file" accept="application/pdf,image/*" multiple hidden />
             <div id="dropzone-empty" class="dropzone-empty">
               <div class="drop-icon">📄</div>
-              <p><strong>Træk PDF eller billede hertil</strong></p>
-              <p class="muted">eller klik for at vælge fil, eller tryk <strong>Ctrl+V</strong> for at indsætte billede</p>
+              <p><strong>Træk en eller flere PDF'er / billeder hertil</strong></p>
+              <p class="muted">eller klik for at vælge filer (op til 6 kort i samme sag), eller tryk <strong>Ctrl+V</strong></p>
             </div>
             <div id="dropzone-preview" class="dropzone-preview hidden">
               <div id="preview-thumb-wrap" class="preview-thumb-wrap" title="Klik for at sammenligne side-om-side (½ / ½) med kortet">
@@ -121,6 +126,9 @@
                   <button id="btn-split-compare" class="btn btn-small btn-primary" type="button" title="Vis skilteplan og kort side om side (50% / 50%)">
                     ⇔ Side-om-side
                   </button>
+                  <button id="btn-add-plan" class="btn btn-small btn-secondary" type="button" title="Tilføj flere omkørselskort eller PDF'er til samme sag">
+                    + Tilføj kort
+                  </button>
                   <button id="btn-open-tab" class="btn btn-small btn-secondary" type="button" title="Åbn original PDF eller billede i ny fane">
                     ↗
                   </button>
@@ -129,6 +137,7 @@
                 </div>
               </div>
             </div>
+            <div id="plan-thumbs-strip" class="plan-thumbs-strip hidden" aria-label="Uploadede kort i sagen"></div>
           </div>
           <div id="crop-preview-box" class="crop-preview-box hidden">
             <img id="crop-preview-img" alt="Nærbillede af arbejdsområde" />
@@ -328,6 +337,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229m"></script>
+    <script type="module" src="app.js?v=20261229n"></script>
   </body>
 </html>

@@ -60,7 +60,7 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function readJsonBody(req, limitBytes = 15 * 1024 * 1024) {
+function readJsonBody(req, limitBytes = 45 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
@@ -84,7 +84,21 @@ function readJsonBody(req, limitBytes = 15 * 1024 * 1024) {
   });
 }
 
+function normalizePlanImages(body) {
+  if (Array.isArray(body?.images) && body.images.length) {
+    return body.images
+      .filter((img) => img && img.data)
+      .slice(0, 6)
+      .map((img) => ({ mimeType: img.mimeType || 'image/jpeg', data: img.data }));
+  }
+  if (body?.imageBase64) {
+    return [{ mimeType: body.mimeType || 'image/jpeg', data: body.imageBase64 }];
+  }
+  return [];
+}
+
 async function analyzePlanWithGemini({
+  images,
   imageBase64,
   mimeType,
   cropBase64,
@@ -98,15 +112,19 @@ async function analyzePlanWithGemini({
   const fbKey = String(fallbackApiKey || '').trim();
   if (!key && !fbKey) throw new Error('Ingen Gemini API-nøgle angivet.');
 
+  const planImages = normalizePlanImages({ images, imageBase64, mimeType });
+  if (!planImages.length) throw new Error('Ingen skilteplan-billeder modtaget.');
+
   const tier = modelTier === 'flash' ? 'flash' : 'pro';
   const prompt = buildAnalyzePlanPrompt({
+    planCount: planImages.length,
     hasCrop: Boolean(cropBase64),
     extractedText: extractedText || '',
   });
-  const parts = [
-    { text: prompt },
-    { inline_data: { mime_type: mimeType || 'image/jpeg', data: imageBase64 } },
-  ];
+  const parts = [{ text: prompt }];
+  for (const img of planImages) {
+    parts.push({ inline_data: { mime_type: img.mimeType, data: img.data } });
+  }
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
@@ -162,10 +180,11 @@ export function createVejarbServer() {
         const key = (req.headers['x-gemini-key'] || process.env.GEMINI_API_KEY || '').trim();
         const fbKey = String(req.headers['x-gemini-fallback-key'] || '').trim();
         if (!key && !fbKey) return sendJson(res, 400, { error: 'Ingen Gemini API-nøgle angivet.' });
-        const parts = [
-          { text: body.prompt || '' },
-          { inline_data: { mime_type: body.mimeType || 'image/jpeg', data: body.imageBase64 } },
-        ];
+        const planImages = normalizePlanImages(body);
+        const parts = [{ text: body.prompt || '' }];
+        for (const img of planImages) {
+          parts.push({ inline_data: { mime_type: img.mimeType, data: img.data } });
+        }
         if (body.cropBase64) {
           parts.push({ inline_data: { mime_type: body.cropMime || 'image/jpeg', data: body.cropBase64 } });
         }

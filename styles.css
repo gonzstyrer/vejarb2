@@ -539,6 +539,78 @@ body {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
 }
 
+.plan-thumbs-strip {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.plan-thumb-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text);
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+
+.plan-thumb-chip:hover {
+  border-color: var(--primary);
+}
+
+.plan-thumb-chip.is-active {
+  border-color: var(--primary);
+  background: light-dark(#eff6ff, rgba(37, 99, 235, 0.18));
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.plan-thumb-chip img {
+  width: 34px;
+  height: 26px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.plan-thumb-label {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-thumb-del {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.plan-thumb-del:hover {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
 .preview-open-badge {
   position: absolute;
   top: 6px;

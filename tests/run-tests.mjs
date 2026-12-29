@@ -96,6 +96,11 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
   for (const id of [
     'dropzone',
     'btn-split-compare',
+    'btn-add-plan',
+    'plan-thumbs-strip',
+    'split-plan-pager',
+    'btn-split-prev',
+    'btn-split-next',
     'btn-open-tab',
     'preview-thumb-wrap',
     'split-compare-bar',
@@ -165,11 +170,13 @@ await test('shared-ai.js er generel og indeholder ingen lokale test-vejnavne', (
 });
 
 await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => {
-  const p1 = buildAnalyzePlanPrompt({ hasCrop: true, extractedText: 'Testplan' });
+  const p1 = buildAnalyzePlanPrompt({ planCount: 3, hasCrop: true, extractedText: 'Testplan' });
   assert.ok(p1.includes('confidence'), 'Analyze-prompt skal indeholde confidence');
   assert.ok(p1.includes('Gæt ALDRIG'), 'Analyze-prompt skal fraråde gætteri');
-  const p2 = buildVisualGroundPrompt({ hasCrop: false, info: { closedStreet: 'Hovedgade' }, junctions: [{ id: 1, names: ['A', 'B'], isRoundabout: true }] });
+  assert.ok(p1.includes('FLERE KORT I SAMME SAG (3 kort)'), 'Analyze-prompt skal beskrive flere kort i samme sag');
+  const p2 = buildVisualGroundPrompt({ planCount: 2, hasCrop: false, info: { closedStreet: 'Hovedgade' }, junctions: [{ id: 1, names: ['A', 'B'], isRoundabout: true }] });
   assert.ok(p2.includes('#1: A & B (rundkørsel)'), 'VisualGround-prompt skal vise rundkørsel-badge');
+  assert.ok(p2.includes('BILLEDE 1 til 2'), 'VisualGround-prompt skal beskrive flere planbilleder');
   const pc = buildCopilotPrompt({ fileName: 'plan.pdf' });
   assert.ok(pc.includes('plan.pdf') && pc.includes(DANISH_SIGNS_GUIDE.slice(0, 40)));
   const sharedSrc = fs.readFileSync(path.join(ROOT, 'shared-ai.js'), 'utf8');

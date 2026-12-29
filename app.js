@@ -7,7 +7,7 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229j';
+} from './shared-ai.js?v=20261229n';
 import {
   toMetersXY,
   polyLengthM,
@@ -20,6 +20,7 @@ const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
 const AI_MODE_STORAGE = 'vejarb_ai_mode';
 const CORRECTIONS_STORAGE = 'vejarb_saved_corrections';
 const MAX_SAVED_CORRECTIONS = 100;
+const MAX_PLANS = 6;
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
 
@@ -53,6 +54,8 @@ const state = {
   hasServerApi: false,
   hasServerGeminiKey: false,
   lastResult: null,
+  plans: [],
+  activePlanIdx: 0,
   imageBase64: null,
   imageMime: null,
   previewDataUrl: null,
@@ -2189,28 +2192,242 @@ async function generateAutoCropForImage(dataUrl) {
   }
 }
 
-function setFileObjectUrl(file) {
-  if (state.fileObjectUrl) {
-    try {
-      URL.revokeObjectURL(state.fileObjectUrl);
-    } catch {}
-    state.fileObjectUrl = null;
-  }
-  if (!file) return;
+function createObjectUrlForFile(file) {
+  if (!file) return null;
   try {
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
     const blob = isPdf && file.type !== 'application/pdf'
       ? new Blob([file], { type: 'application/pdf' })
       : file;
-    state.fileObjectUrl = URL.createObjectURL(blob);
+    return URL.createObjectURL(blob);
   } catch {
-    state.fileObjectUrl = null;
+    return null;
   }
+}
+
+function revokeAllPlanObjectUrls() {
+  const seen = new Set();
+  for (const p of state.plans || []) {
+    if (p?.objectUrl && !seen.has(p.objectUrl)) {
+      seen.add(p.objectUrl);
+      try {
+        URL.revokeObjectURL(p.objectUrl);
+      } catch {}
+    }
+  }
+  if (state.fileObjectUrl && !seen.has(state.fileObjectUrl)) {
+    try {
+      URL.revokeObjectURL(state.fileObjectUrl);
+    } catch {}
+  }
+  state.fileObjectUrl = null;
+}
+
+function getPlanImagesForAi() {
+  if (state.plans.length) {
+    return state.plans
+      .filter((p) => p && p.imageBase64)
+      .slice(0, MAX_PLANS)
+      .map((p) => ({ mimeType: p.imageMime || 'image/jpeg', data: p.imageBase64 }));
+  }
+  if (state.imageBase64) {
+    return [{ mimeType: state.imageMime || 'image/jpeg', data: state.imageBase64 }];
+  }
+  return [];
+}
+
+function getCombinedExtractedTextForAi() {
+  if (!state.plans.length) return state.extractedText || '';
+  if (state.plans.length === 1) {
+    const p = state.plans[0];
+    return [p.fileName ? `Filnavn: ${p.fileName}` : '', p.extractedText || ''].filter(Boolean).join('\n');
+  }
+  return state.plans
+    .map((p, idx) => {
+      const header = `--- Kort ${idx + 1}: ${p.fileName || `Kort ${idx + 1}`} ---`;
+      return p.extractedText ? `${header}\n${p.extractedText}` : header;
+    })
+    .join('\n\n');
+}
+
+function syncActivePlanToState() {
+  if (!state.plans.length) {
+    state.activePlanIdx = 0;
+    state.fileName = '';
+    state.previewDataUrl = null;
+    state.imageBase64 = null;
+    state.imageMime = null;
+    state.fileObjectUrl = null;
+    state.pdfPage = null;
+    state.autoCropBase64 = null;
+    state.autoCropMime = null;
+    state.extractedText = '';
+    state.pdfCoords = null;
+    $('dropzone-preview')?.classList.add('hidden');
+    $('plan-thumbs-strip')?.classList.add('hidden');
+    $('dropzone-empty')?.classList.remove('hidden');
+    $('ai-action-row')?.classList.add('hidden');
+    if (state.isSplitCompare) setSplitCompare(false);
+    return;
+  }
+
+  state.activePlanIdx = Math.max(0, Math.min(state.activePlanIdx, state.plans.length - 1));
+  const active = state.plans[state.activePlanIdx];
+  state.fileName =
+    state.plans.length > 1
+      ? `${active.fileName} (+${state.plans.length - 1} kort)`
+      : active.fileName || '';
+  state.previewDataUrl = active.previewDataUrl;
+  state.imageBase64 = active.imageBase64;
+  state.imageMime = active.imageMime;
+  state.fileObjectUrl = active.objectUrl;
+  state.pdfPage = active.pdfPage;
+  state.autoCropBase64 = active.autoCropBase64;
+  state.autoCropMime = active.autoCropMime;
+  state.extractedText = getCombinedExtractedTextForAi();
+  state.pdfCoords = state.plans.find((p) => p.pdfCoords)?.pdfCoords || null;
+
+  const previewImg = $('plan-preview-img');
+  if (previewImg && active.previewDataUrl) previewImg.src = active.previewDataUrl;
+  const fnEl = $('plan-filename');
+  if (fnEl) {
+    fnEl.textContent =
+      state.plans.length > 1
+        ? `Kort ${state.activePlanIdx + 1}/${state.plans.length}: ${active.fileName}`
+        : active.fileName;
+    fnEl.title = state.plans.map((p) => p.fileName).join(' · ');
+  }
+  const clearBtn = $('btn-clear-file');
+  if (clearBtn) clearBtn.textContent = state.plans.length > 1 ? 'Ryd alle' : 'Fjern';
+  const addBtn = $('btn-add-plan');
+  if (addBtn) {
+    addBtn.disabled = state.plans.length >= MAX_PLANS;
+    addBtn.title =
+      state.plans.length >= MAX_PLANS
+        ? `Maks. ${MAX_PLANS} kort pr. sag`
+        : 'Tilføj flere omkørselskort eller PDF\'er til samme sag';
+  }
+
+  $('dropzone-empty')?.classList.add('hidden');
+  $('dropzone-preview')?.classList.remove('hidden');
+  renderPlanThumbsStrip();
+  updateSplitCompareActivePlan();
+}
+
+function renderPlanThumbsStrip() {
+  const strip = $('plan-thumbs-strip');
+  if (!strip) return;
+  if (state.plans.length <= 1) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  strip.innerHTML = state.plans
+    .map((p, idx) => {
+      const isAct = idx === state.activePlanIdx;
+      const label = `${idx + 1}. ${p.fileName || `Kort ${idx + 1}`}`;
+      return `
+        <div class="plan-thumb-chip${isAct ? ' is-active' : ''}" data-plan-idx="${idx}" title="${escapeHtml(label)}">
+          <img src="${escapeHtml(p.previewDataUrl)}" alt="" />
+          <span class="plan-thumb-label">${escapeHtml(label)}</span>
+          <button type="button" class="plan-thumb-del" data-del-plan="${idx}" title="Fjern dette kort" aria-label="Fjern kort ${idx + 1}">✕</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  strip.querySelectorAll('.plan-thumb-chip').forEach((chip) => {
+    chip.addEventListener('click', (e) => {
+      if (e.target.closest('.plan-thumb-del')) return;
+      e.stopPropagation();
+      const idx = Number(chip.getAttribute('data-plan-idx'));
+      if (Number.isFinite(idx)) selectActivePlan(idx);
+    });
+  });
+  strip.querySelectorAll('[data-del-plan]').forEach((delBtn) => {
+    delBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = Number(delBtn.getAttribute('data-del-plan'));
+      if (Number.isFinite(idx)) removePlanAt(idx);
+    });
+  });
+}
+
+function updateSplitCompareActivePlan() {
+  const pager = $('split-plan-pager');
+  const idxEl = $('split-plan-index');
+  if (pager && idxEl) {
+    const multi = state.plans.length > 1;
+    pager.classList.toggle('hidden', !multi);
+    if (multi) idxEl.textContent = `${state.activePlanIdx + 1} / ${state.plans.length}`;
+  }
+  if (!state.isSplitCompare || !state.plans.length) return;
+  const active = state.plans[state.activePlanIdx];
+  const img = $('plan-compare-img');
+  const fnEl = $('split-filename');
+  if (img && active?.previewDataUrl) img.src = active.previewDataUrl;
+  if (fnEl && active) {
+    fnEl.textContent =
+      state.plans.length > 1
+        ? `Kort ${state.activePlanIdx + 1}/${state.plans.length}: ${active.fileName}`
+        : active.fileName || 'Uploadet skilteplan';
+  }
+  resetPlanCompareView();
+}
+
+function selectActivePlan(idx) {
+  if (!state.plans.length) return;
+  state.activePlanIdx = ((idx % state.plans.length) + state.plans.length) % state.plans.length;
+  syncActivePlanToState();
+}
+
+function removePlanAt(idx) {
+  if (idx < 0 || idx >= state.plans.length) return;
+  if (state.plans.length === 1) {
+    clearAllPlans();
+    return;
+  }
+  const [removed] = state.plans.splice(idx, 1);
+  if (removed?.objectUrl && !state.plans.some((p) => p.objectUrl === removed.objectUrl)) {
+    try {
+      URL.revokeObjectURL(removed.objectUrl);
+    } catch {}
+  }
+  if (state.activePlanIdx >= state.plans.length) {
+    state.activePlanIdx = state.plans.length - 1;
+  }
+  syncActivePlanToState();
+  setStatus(`Kort fjernet (${state.plans.length} tilbage i sagen).`);
+}
+
+function clearAllPlans() {
+  setSplitCompare(false);
+  revokeAllPlanObjectUrls();
+  state.plans = [];
+  state.activePlanIdx = 0;
+  $('file-input').value = '';
+  $('ai-box').classList.add('hidden');
+  $('crop-preview-box').classList.add('hidden');
+  state.cropBase64 = null;
+  state.cropMime = null;
+  state.aiInfo = null;
+  state.closurePts = [];
+  state.extraClosureSegments = [];
+  state.detourPts = [];
+  state.closureSource = 'manual';
+  state.closureConfirmed = true;
+  state.groundWarning = '';
+  resetAiBaseline();
+  syncActivePlanToState();
+  redrawUserLines();
+  updateClosureConfirmUI();
 }
 
 function openUploadedInNewTab(e) {
   if (e) e.stopPropagation();
-  const url = state.fileObjectUrl || state.previewDataUrl;
+  const active = state.plans[state.activePlanIdx];
+  const url = active?.objectUrl || state.fileObjectUrl || active?.previewDataUrl || state.previewDataUrl;
   if (!url) return;
   window.open(url, '_blank', 'noopener,noreferrer');
 }
@@ -2243,8 +2460,6 @@ function setSplitCompare(active) {
   const layout = $('main-layout');
   const bar = $('split-compare-bar');
   const pane = $('plan-compare-pane');
-  const img = $('plan-compare-img');
-  const fnEl = $('split-filename');
   const btn = $('btn-split-compare');
   if (!layout || !bar || !pane) return;
 
@@ -2258,9 +2473,7 @@ function setSplitCompare(active) {
   }
 
   if (shouldOpen) {
-    if (img) img.src = state.previewDataUrl;
-    if (fnEl) fnEl.textContent = state.fileName || 'Uploadet skilteplan';
-    resetPlanCompareView();
+    updateSplitCompareActivePlan();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -2268,118 +2481,179 @@ function setSplitCompare(active) {
   setTimeout(() => map.invalidateSize(), 180);
 }
 
-// Handle PDF or image upload
-async function handleFile(file) {
-  if (!file) return;
-  setSplitCompare(false);
-  setFileObjectUrl(file);
-  $('plan-filename').textContent = file.name;
-  $('plan-filename').title = file.name;
-  $('dropzone-empty').classList.add('hidden');
-  $('dropzone-preview').classList.remove('hidden');
-  $('ai-box').classList.add('hidden');
-  $('crop-preview-box').classList.add('hidden');
-  state.extractedText = '';
-  state.fileName = file.name || '';
-  state.pdfCoords = null;
-  state.pdfPage = null;
-  state.previewDataUrl = null;
-  state.cropBase64 = null;
-  state.cropMime = null;
-  state.autoCropBase64 = null;
-  state.autoCropMime = null;
-  state.aiInfo = null;
-  state.closurePts = [];
-  state.extraClosureSegments = [];
-  state.detourPts = [];
-  state.closureSource = 'manual';
-  state.closureConfirmed = true;
-  state.groundWarning = '';
-  resetAiBaseline();
-  redrawUserLines();
-  updateClosureConfirmUI();
+// Handle one or more PDF/image uploads (adds to same case if plans are already loaded)
+async function addPlanFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
 
-  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-    setStatus('Indlæser PDF-skilteplan...');
-    try {
-      const pdfjs = await import(PDFJS_CDN);
-      pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
-      const buf = await file.arrayBuffer();
-      const pdf = await pdfjs.getDocument({ data: buf }).promise;
-      const page = await pdf.getPage(1);
-      const baseVp = page.getViewport({ scale: 1 });
-      const scale = Math.min(3.5, 2800 / Math.max(baseVp.width, baseVp.height, 1));
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport }).promise;
-      const previewUrl = canvas.toDataURL('image/jpeg', 0.9);
-      $('plan-preview-img').src = previewUrl;
-      state.previewDataUrl = previewUrl;
-      state.pdfPage = page;
+  const remainingStart = MAX_PLANS - state.plans.length;
+  if (remainingStart <= 0) {
+    setStatus(`Der er allerede ${MAX_PLANS} kort i sagen (maksimum). Fjern et kort eller klik "Ryd alle" for en ny sag.`, true);
+    return;
+  }
 
-      // Always send sharp, margin-trimmed rendered image instead of raw application/pdf
-      // (Gemini internally rasterizes raw PDF pages at low resolution, blurring small O45 signs)
-      const trimmedCanvas = trimCanvasWhiteMargins(canvas);
-      const aiUrl = trimmedCanvas === canvas ? previewUrl : trimmedCanvas.toDataURL('image/jpeg', 0.92);
-      state.imageBase64 = aiUrl.split(',')[1];
-      state.imageMime = 'image/jpeg';
+  const isFreshCase = state.plans.length === 0;
+  if (isFreshCase) {
+    setSplitCompare(false);
+    $('ai-box').classList.add('hidden');
+    $('crop-preview-box').classList.add('hidden');
+    state.cropBase64 = null;
+    state.cropMime = null;
+    state.aiInfo = null;
+    state.closurePts = [];
+    state.extraClosureSegments = [];
+    state.detourPts = [];
+    state.closureSource = 'manual';
+    state.closureConfirmed = true;
+    state.groundWarning = '';
+    resetAiBaseline();
+    redrawUserLines();
+    updateClosureConfirmUI();
+  }
 
-      // Automatically build a crisp high-res close-up around red sign clusters (O45/C21)
-      const autoCrop = await generateAutoCropForPdf(page, canvas);
-      if (autoCrop) {
-        state.autoCropBase64 = autoCrop.base64;
-        state.autoCropMime = autoCrop.mime;
-      }
+  const firstNewIdx = state.plans.length;
+  let addedCount = 0;
+  let truncated = false;
 
-      const textContent = await page.getTextContent();
-      state.extractedText = textContent.items.map((i) => i.str).join(' ');
-      const coords = extractCoordsFromText(state.extractedText);
-      if (coords) {
-        state.pdfCoords = coords;
-        setCenter(coords.lat, coords.lon, true);
-        setStatus(`Koordinater fundet i PDF: ${coords.lat.toFixed(6)}, ${coords.lon.toFixed(6)}`);
-      } else {
-        setStatus('PDF indlæst. Angiv adresse/koordinater eller brug Gemini AI i Indstillinger.');
-      }
-    } catch (err) {
-      setStatus(`Kunne ikke læse PDF: ${err.message}`, true);
-      return;
+  for (const file of files) {
+    if (state.plans.length >= MAX_PLANS) {
+      truncated = true;
+      break;
     }
-  } else {
-    const reader = new FileReader();
-    await new Promise((resolve) => {
-      reader.onload = () => {
-        const dataUrl = reader.result;
-        $('plan-preview-img').src = dataUrl;
-        state.previewDataUrl = dataUrl;
-        state.pdfPage = null;
-        state.imageBase64 = dataUrl.split(',')[1];
-        state.imageMime = file.type || 'image/png';
-        resolve();
-      };
-      reader.readAsDataURL(file);
-    });
-    const autoCrop = await generateAutoCropForImage(state.previewDataUrl);
-    if (autoCrop) {
-      state.autoCropBase64 = autoCrop.base64;
-      state.autoCropMime = autoCrop.mime;
+    const objUrl = createObjectUrlForFile(file);
+    const isPdf = file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      setStatus(`Indlæser PDF (${file.name})...`);
+      try {
+        const pdfjs = await import(PDFJS_CDN);
+        pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfjs.getDocument({ data: buf }).promise;
+        const pagesToLoad = Math.min(pdf.numPages, MAX_PLANS - state.plans.length);
+        if (pdf.numPages > pagesToLoad) truncated = true;
+
+        for (let pageNum = 1; pageNum <= pagesToLoad; pageNum++) {
+          const page = await pdf.getPage(pageNum);
+          const baseVp = page.getViewport({ scale: 1 });
+          const scale = Math.min(3.5, 2800 / Math.max(baseVp.width, baseVp.height, 1));
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const previewUrl = canvas.toDataURL('image/jpeg', 0.9);
+          const trimmedCanvas = trimCanvasWhiteMargins(canvas);
+          const aiUrl = trimmedCanvas === canvas ? previewUrl : trimmedCanvas.toDataURL('image/jpeg', 0.92);
+
+          let autoCrop = null;
+          if (state.plans.length === 0 && pagesToLoad === 1) {
+            autoCrop = await generateAutoCropForPdf(page, canvas);
+          }
+
+          const textContent = await page.getTextContent();
+          const pageText = textContent.items.map((i) => i.str).join(' ');
+          const coords = extractCoordsFromText(pageText);
+          const labelName =
+            pdf.numPages > 1 ? `${file.name} (side ${pageNum}/${pdf.numPages})` : file.name;
+
+          state.plans.push({
+            id: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            fileName: labelName,
+            previewDataUrl: previewUrl,
+            imageBase64: aiUrl.split(',')[1],
+            imageMime: 'image/jpeg',
+            objectUrl: objUrl,
+            pdfPage: page,
+            autoCropBase64: autoCrop?.base64 || null,
+            autoCropMime: autoCrop?.mime || null,
+            extractedText: pageText,
+            pdfCoords: coords || null,
+          });
+          addedCount++;
+          if (coords && isFreshCase && addedCount === 1) {
+            setCenter(coords.lat, coords.lon, true);
+          }
+        }
+      } catch (err) {
+        if (objUrl) {
+          try {
+            URL.revokeObjectURL(objUrl);
+          } catch {}
+        }
+        setStatus(`Kunne ikke læse PDF (${file.name}): ${err.message}`, true);
+      }
+    } else {
+      const dataUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+      if (!dataUrl) {
+        if (objUrl) {
+          try {
+            URL.revokeObjectURL(objUrl);
+          } catch {}
+        }
+        continue;
+      }
+      let autoCrop = null;
+      if (state.plans.length === 0 && files.length === 1) {
+        autoCrop = await generateAutoCropForImage(dataUrl);
+      }
+      state.plans.push({
+        id: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fileName: file.name || `Billede ${state.plans.length + 1}`,
+        previewDataUrl: dataUrl,
+        imageBase64: dataUrl.split(',')[1],
+        imageMime: file.type || 'image/png',
+        objectUrl: objUrl,
+        pdfPage: null,
+        autoCropBase64: autoCrop?.base64 || null,
+        autoCropMime: autoCrop?.mime || null,
+        extractedText: '',
+        pdfCoords: null,
+      });
+      addedCount++;
     }
   }
 
-  // Show AI analysis button if a key is available (user can fill in extra info first)
+  if (!addedCount) return;
+
+  state.activePlanIdx = firstNewIdx;
+  syncActivePlanToState();
+
   const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
   const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
-  if (localKey || fallbackKey || state.hasServerGeminiKey) {
+  const hasAiKey = Boolean(localKey || fallbackKey || state.hasServerGeminiKey);
+  if (hasAiKey) {
     $('ai-action-row').classList.remove('hidden');
-    setStatus('Skilteplan indlæst. Tilføj evt. yderligere info og klik "Analysér skilteplan med Gemini".');
   } else {
     $('ai-action-row').classList.add('hidden');
   }
+
+  const truncNote = truncated ? ` (maks. ${MAX_PLANS} kort pr. sag — overskydende udeladt)` : '';
+  if (state.plans.length > 1) {
+    setStatus(
+      `${state.plans.length} kort i sagen${truncNote}. Klik "Analysér skilteplan med Gemini" for at analysere alle kort samlet.`
+    );
+  } else if (state.pdfCoords) {
+    setStatus(
+      `Koordinater fundet i PDF: ${state.pdfCoords.lat.toFixed(6)}, ${state.pdfCoords.lon.toFixed(6)}.${hasAiKey ? ' Klik "Analysér skilteplan med Gemini" eller tjek ruter.' : ''}`
+    );
+  } else if (hasAiKey) {
+    setStatus('Skilteplan indlæst. Tilføj evt. flere kort eller ekstra info og klik "Analysér skilteplan med Gemini".');
+  } else {
+    setStatus('Skilteplan indlæst. Tilføj API-nøgle i Indstillinger eller brug Gemini/Copilot-boksen.');
+  }
+}
+
+async function handleFile(file) {
+  if (!file) return;
+  await addPlanFiles([file]);
 }
 
 $('btn-run-ai').addEventListener('click', async () => {
@@ -2406,20 +2680,25 @@ $('btn-run-ai').addEventListener('click', async () => {
 
 async function runAiAnalysis(localKey, fallbackKey = '') {
   const aiBox = $('ai-box');
-  aiBox.textContent = '🤖 Analyserer skilteplan med Gemini...';
+  const planImages = getPlanImagesForAi();
+  const planCount = planImages.length;
+  aiBox.textContent =
+    planCount > 1
+      ? `🤖 Analyserer ${planCount} skilteplaner samlet med Gemini...`
+      : '🤖 Analyserer skilteplan med Gemini...';
   aiBox.classList.remove('hidden');
   aiBox.classList.add('is-loading');
   const extraInfo = $('extra-info-input')?.value.trim() || '';
   const combinedText = [
-    state.fileName ? `Filnavn: ${state.fileName}` : '',
-    state.extractedText,
+    getCombinedExtractedTextForAi(),
     extraInfo ? `Ekstra info: ${extraInfo}` : '',
   ]
     .filter(Boolean)
     .join('\n');
   try {
-    const effCropBase64 = state.cropBase64 || state.autoCropBase64;
-    const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
+    // For single plan, include auto-crop; for multiple plans, only include manual user crop to keep payload crisp
+    const effCropBase64 = state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null);
+    const effCropMime = state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null;
     const aiMode = getAiMode();
     const pass1Tier = aiMode === 'pro' ? 'pro' : 'flash';
     const pass2Tier = aiMode === 'flash' ? 'flash' : 'pro';
@@ -2433,6 +2712,7 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
           ...(fallbackKey ? { 'x-gemini-fallback-key': fallbackKey } : {}),
         },
         body: JSON.stringify({
+          images: planImages,
           imageBase64: state.imageBase64,
           mimeType: state.imageMime,
           cropBase64: effCropBase64,
@@ -2446,11 +2726,11 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
     } else {
       info = await callGeminiDirect(
         localKey,
-        state.imageBase64,
-        state.imageMime,
+        planImages,
         combinedText,
         (model) => {
-          aiBox.textContent = `🤖 Analyserer skilteplan med ${model}${effCropBase64 ? ' (inkl. nærbillede)' : ''}...`;
+          const scopeLabel = planCount > 1 ? `${planCount} kort` : 'skilteplan';
+          aiBox.textContent = `🤖 Analyserer ${scopeLabel} med ${model}${effCropBase64 ? ' (inkl. nærbillede)' : ''}...`;
         },
         effCropBase64,
         effCropMime,
@@ -2633,8 +2913,7 @@ $('copilot-paste-input').addEventListener('paste', () => {
 
 async function callGeminiDirect(
   apiKey,
-  imageBase64,
-  mimeType,
+  planImages,
   extractedText,
   onProgress,
   cropBase64 = null,
@@ -2642,14 +2921,16 @@ async function callGeminiDirect(
   tier = 'pro',
   fallbackApiKey = ''
 ) {
+  const images = Array.isArray(planImages) ? planImages.filter((i) => i?.data) : [];
   const prompt = buildAnalyzePlanPrompt({
+    planCount: images.length || 1,
     hasCrop: Boolean(cropBase64),
     extractedText: extractedText || '',
   });
-  const parts = [
-    { text: prompt },
-    { inline_data: { mime_type: mimeType, data: imageBase64 } },
-  ];
+  const parts = [{ text: prompt }];
+  for (const img of images) {
+    parts.push({ inline_data: { mime_type: img.mimeType || 'image/jpeg', data: img.data } });
+  }
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
@@ -3671,9 +3952,12 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
 }
 
 async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 'pro', fallbackApiKey = '') {
-  const effCropBase64 = state.cropBase64 || state.autoCropBase64;
-  const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
+  const planImages = getPlanImagesForAi();
+  const planCount = planImages.length || 1;
+  const effCropBase64 = state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null);
+  const effCropMime = state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null;
   const prompt = buildVisualGroundPrompt({
+    planCount,
     hasCrop: Boolean(effCropBase64),
     info,
     junctions: osmGrid.junctions,
@@ -3687,6 +3971,7 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 
         ...(fallbackApiKey ? { 'x-gemini-fallback-key': fallbackApiKey } : {}),
       },
       body: JSON.stringify({
+        images: planImages,
         imageBase64: state.imageBase64,
         mimeType: state.imageMime,
         cropBase64: effCropBase64,
@@ -3708,10 +3993,10 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 
     return await resp.json();
   }
 
-  const parts = [
-    { text: prompt },
-    { inline_data: { mime_type: state.imageMime, data: state.imageBase64 } },
-  ];
+  const parts = [{ text: prompt }];
+  for (const img of planImages) {
+    parts.push({ inline_data: { mime_type: img.mimeType || 'image/jpeg', data: img.data } });
+  }
   if (effCropBase64) {
     parts.push({ inline_data: { mime_type: effCropMime || 'image/jpeg', data: effCropBase64 } });
   }
@@ -4122,11 +4407,17 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
 // Drag & drop events
 const dropzone = $('dropzone');
 dropzone.addEventListener('click', (e) => {
-  if (e.target.closest('button, a, #preview-thumb-wrap')) return;
+  if (e.target.closest('button, a, #preview-thumb-wrap, #plan-thumbs-strip')) return;
+  $('file-input').click();
+});
+$('btn-add-plan')?.addEventListener('click', (e) => {
+  e.stopPropagation();
   $('file-input').click();
 });
 $('btn-open-tab')?.addEventListener('click', openUploadedInNewTab);
 $('btn-open-tab-split')?.addEventListener('click', openUploadedInNewTab);
+$('btn-split-prev')?.addEventListener('click', () => selectActivePlan(state.activePlanIdx - 1));
+$('btn-split-next')?.addEventListener('click', () => selectActivePlan(state.activePlanIdx + 1));
 $('btn-split-compare')?.addEventListener('click', (e) => {
   e.stopPropagation();
   setSplitCompare(!state.isSplitCompare);
@@ -4198,12 +4489,29 @@ if (planStage) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.isSplitCompare && !$('crop-dialog')?.open && !$('settings-dialog')?.open) {
-    setSplitCompare(false);
+  if (state.isSplitCompare && !$('crop-dialog')?.open && !$('settings-dialog')?.open) {
+    if (e.key === 'Escape') {
+      setSplitCompare(false);
+    } else if (
+      state.plans.length > 1 &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '')
+    ) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        selectActivePlan(state.activePlanIdx - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        selectActivePlan(state.activePlanIdx + 1);
+      }
+    }
   }
 });
-window.addEventListener('beforeunload', () => setFileObjectUrl(null));
-$('file-input').addEventListener('change', (e) => handleFile(e.target.files[0]));
+window.addEventListener('beforeunload', () => revokeAllPlanObjectUrls());
+$('file-input').addEventListener('change', (e) => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (files.length) addPlanFiles(files);
+});
 dropzone.addEventListener('dragover', (e) => {
   e.preventDefault();
   dropzone.classList.add('dragover');
@@ -4212,7 +4520,8 @@ dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover
 dropzone.addEventListener('drop', (e) => {
   e.preventDefault();
   dropzone.classList.remove('dragover');
-  handleFile(e.dataTransfer.files[0]);
+  const files = Array.from(e.dataTransfer.files || []);
+  if (files.length) addPlanFiles(files);
 });
 
 function extractClipboardPlanFile(clipboardData) {
@@ -4254,32 +4563,7 @@ document.addEventListener('paste', (e) => {
 });
 $('btn-clear-file').addEventListener('click', (e) => {
   e.stopPropagation();
-  setSplitCompare(false);
-  $('file-input').value = '';
-  $('dropzone-preview').classList.add('hidden');
-  $('dropzone-empty').classList.remove('hidden');
-  $('ai-box').classList.add('hidden');
-  $('ai-action-row').classList.add('hidden');
-  $('crop-preview-box').classList.add('hidden');
-  state.imageBase64 = null;
-  state.fileName = '';
-  state.previewDataUrl = null;
-  setFileObjectUrl(null);
-  state.pdfPage = null;
-  state.cropBase64 = null;
-  state.cropMime = null;
-  state.autoCropBase64 = null;
-  state.autoCropMime = null;
-  state.pdfCoords = null;
-  state.closurePts = [];
-  state.extraClosureSegments = [];
-  state.detourPts = [];
-  state.closureSource = 'manual';
-  state.closureConfirmed = true;
-  state.groundWarning = '';
-  resetAiBaseline();
-  redrawUserLines();
-  updateClosureConfirmUI();
+  clearAllPlans();
 });
 
 // High-res Zoom/Crop modal for accurate sign & arrow reading

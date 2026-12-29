@@ -24,14 +24,20 @@ export const DANISH_SIGNS_GUIDE = `Generelle regler for danske vejarbejds-skilte
 - O41 / F14 (gule skilte med sort pil eller gul/grøn linje) = OMKØRSEL ("detourDescription") — må IKKE forveksles med selve spærringen.
 - LANDSBYER OG POSTBYER ("locality"): Hvis arbejdet ligger i en landsby eller bydel, der deler postnummer med en anden by, skal landsbynavnet angives i "locality" og tages med i både "address" og "closureLocations".`;
 
-export function buildAnalyzePlanPrompt({ hasCrop = false, extractedText = '' } = {}) {
+export function buildAnalyzePlanPrompt({ planCount = 1, hasCrop = false, extractedText = '' } = {}) {
+  const multiHint =
+    planCount > 1
+      ? `\n- FLERE KORT I SAMME SAG (${planCount} kort): Billede 1 til ${planCount} er forskellige kort, detailplaner eller PDF-sider fra DEN SAMME vejarbejdssag (fx oversigtsplan + detailplaner/etaper). Kombinér oplysningerne på tværs af ALLE ${planCount} kort, saml samtlige fysiske O45-spærringer i "closureLocations" uden dubletter, og brug detailkortene til præcise kryds/husnumre og oversigtskortet til sammenhæng og omkørsel.`
+      : '';
   const cropHint = hasCrop
-    ? '\n- BILLEDE 1 + BILLEDE 2: Billede 2 er et højopløseligt nærbillede af arbejdsområdet. Brug Billede 2 til nøjagtigt at aflæse små O45-skilte, henvisningspile og vejnavne — men kontrollér altid også Billede 1 (hele planen) for yderligere O45-skilte længere ude ad vejen og for hele vejnavne.'
+    ? planCount > 1
+      ? `\n- EKSTRA NÆRBILLEDE: Det sidste billede er et højopløseligt nærbillede af et udvalgt arbejdsområde — brug det sammen med de ${planCount} kort til nøjagtigt at aflæse små O45-skilte og vejnavne.`
+      : '\n- BILLEDE 1 + BILLEDE 2: Billede 2 er et højopløseligt nærbillede af arbejdsområdet. Brug Billede 2 til nøjagtigt at aflæse små O45-skilte, henvisningspile og vejnavne — men kontrollér altid også Billede 1 (hele planen) for yderligere O45-skilte længere ude ad vejen og for hele vejnavne.'
     : '';
   const textBlock = extractedText
-    ? `\nUdtrukket tekst / filnavn / noter:\n${String(extractedText).slice(0, 3000)}`
+    ? `\nUdtrukket tekst / filnavne / noter:\n${String(extractedText).slice(0, 4500)}`
     : '';
-  return `Du analyserer en dansk vejarbejds-skilteplan. Udtræk følgende som ren JSON (uden markdown-kodeblok):
+  return `Du analyserer ${planCount > 1 ? `${planCount} danske vejarbejds-skilteplaner for den samme sag` : 'en dansk vejarbejds-skilteplan'}. Udtræk følgende som ren JSON (uden markdown-kodeblok):
 {
   "title": "",
   "locality": "",
@@ -54,7 +60,7 @@ KRAV TIL FORMAT:
 - Skriv placeringen af hvert fysisk O45-skilt / vejarbejder-ikon i "closureLocations" som en ren søgbar adresse ("Vejnavn Husnr, Postnr By") eller et rent kryds ("Vej A & Vej B, Postnr By"). Undgå fyldord som "ud for", "ca.", husnummerintervaller eller gæt.
 - Skriv konkrete skilte og hvor de sidder i "signsFound".
 - "lat" og "lon" må KUN udfyldes, hvis eksakte WGS84 GPS-koordinater står skrevet direkte på planen; ellers skal de være null.
-- Sæt "confidence" til "low", hvis kortet er uklart, eller du er i tvivl om den præcise placering.${cropHint}${textBlock}`;
+- Sæt "confidence" til "low", hvis kortet er uklart, eller du er i tvivl om den præcise placering.${multiHint}${cropHint}${textBlock}`;
 }
 
 export function buildCopilotPrompt({ fileName = '', extraInfo = '' } = {}) {
@@ -88,10 +94,15 @@ VIGTIGT: "lat" og "lon" må KUN udfyldes hvis præcise GPS-koordinater står skr
     .join('\n\n');
 }
 
-export function buildVisualGroundPrompt({ hasCrop = false, info = null, junctions = [] } = {}) {
-  const planDesc = hasCrop
-    ? 'BILLEDE 1 er hele skilteplanen og BILLEDE 2 er et skarpt nærbillede af spærringen.'
-    : 'BILLEDE 1 er skilteplanen.';
+export function buildVisualGroundPrompt({ planCount = 1, hasCrop = false, info = null, junctions = [] } = {}) {
+  const planDesc =
+    planCount > 1
+      ? hasCrop
+        ? `BILLEDE 1 til ${planCount} er flere skilteplaner/detailkort for den samme sag, og BILLEDE ${planCount + 1} er et skarpt nærbillede af et arbejdsområde. Kombinér samtlige fysiske O45-spærringer på tværs af alle planbillederne.`
+        : `BILLEDE 1 til ${planCount} er flere skilteplaner/detailkort for den samme sag (fx oversigtsplan + detailplaner). Kombinér samtlige fysiske O45-spærringer på tværs af alle planbillederne.`
+      : hasCrop
+        ? 'BILLEDE 1 er hele skilteplanen og BILLEDE 2 er et skarpt nærbillede af spærringen.'
+        : 'BILLEDE 1 er skilteplanen.';
   const hintParts = [];
   if (info?.closedStreet) hintParts.push(`Foreløbig vej: ${info.closedStreet}`);
   if (info?.closedDescription) hintParts.push(`Foreløbig beskrivelse: ${info.closedDescription}`);
