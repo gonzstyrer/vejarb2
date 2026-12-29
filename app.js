@@ -4,12 +4,14 @@ import {
   escapeHtml,
   getSafeRawPreviewMime,
   isSafePreviewDataUrl,
+  extractDanishPostcode,
+  filterNominatimItemsByPostcode,
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229r';
+} from './shared-ai.js?v=20261229s';
 import {
   toMetersXY,
   polyLengthM,
@@ -856,6 +858,7 @@ async function geocodeAddressPhoton(query, anchorPt = null) {
 async function geocodeAddressNominatim(query, anchorPt = null) {
   const q = (query || '').trim();
   if (!q) return null;
+  const wantedPc = extractDanishPostcode(q);
   const fetchItems = async (searchQ, near = null) => {
     try {
       const vb = near
@@ -874,10 +877,25 @@ async function geocodeAddressNominatim(query, anchorPt = null) {
     }
   };
 
-  let items = await fetchItems(q, null);
+  let items = filterNominatimItemsByPostcode(await fetchItems(q, null), wantedPc, anchorPt, distMeters);
   const mainPart = q.split(',')[0].trim();
+  // If full query with village name didn't match (e.g. "Lyngbyvej, Lyngby, 9520 Skørping"),
+  // try street + postcode before falling back to bare street name.
+  if (!items.length && wantedPc && mainPart) {
+    items = filterNominatimItemsByPostcode(
+      await fetchItems(`${mainPart}, ${wantedPc}`, anchorPt),
+      wantedPc,
+      anchorPt,
+      distMeters
+    );
+  }
   if (!items.length && anchorPt && mainPart) {
-    items = await fetchItems(mainPart, anchorPt);
+    items = filterNominatimItemsByPostcode(
+      await fetchItems(mainPart, anchorPt),
+      wantedPc,
+      anchorPt,
+      distMeters
+    );
   }
   if (!items.length) return null;
 
@@ -1751,26 +1769,62 @@ function extractLocalityHint(info, cityPart) {
   return '';
 }
 
-async function geocodeLocalityAnchor(locality) {
-  if (!locality) return null;
+const postcodeAnchorCache = new Map();
+
+async function geocodePostcodeAnchorDAWA(postcode) {
+  const pc = String(postcode || '').trim();
+  if (!/^[1-9]\d{3}$/.test(pc)) return null;
+  if (postcodeAnchorCache.has(pc)) return postcodeAnchorCache.get(pc);
   try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&countrycodes=dk&limit=5&q=${encodeURIComponent(`${locality}, Danmark`)}`,
-      { headers: { accept: 'application/json' } }
-    );
-    if (!res.ok) return null;
-    const items = await res.json();
-    const placeHit =
-      items.find(
-        (it) =>
-          it.class === 'place' &&
-          /^(village|hamlet|town|suburb|neighbourhood|quarter|city)$/i.test(it.type || '')
-      ) || items.find((it) => it.class === 'boundary' && it.type === 'administrative');
-    if (placeHit && Number.isFinite(Number(placeHit.lat)) && Number.isFinite(Number(placeHit.lon))) {
-      return { lat: Number(placeHit.lat), lon: Number(placeHit.lon), label: placeHit.display_name };
+    const res = await fetch(`https://api.dataforsyningen.dk/postnumre/${encodeURIComponent(pc)}`);
+    if (res.ok) {
+      const data = await res.json();
+      const vc = data?.visueltcenter;
+      if (Array.isArray(vc) && vc.length === 2 && Number.isFinite(vc[0]) && Number.isFinite(vc[1])) {
+        const hit = { lat: Number(vc[1]), lon: Number(vc[0]), postcode: pc, label: `${data.nr || pc} ${data.navn || ''}`.trim() };
+        postcodeAnchorCache.set(pc, hit);
+        return hit;
+      }
     }
   } catch {}
+  postcodeAnchorCache.set(pc, null);
   return null;
+}
+
+async function geocodeLocalityAnchor(locality, cityPart = '', postcodeAnchor = null) {
+  if (!locality) return postcodeAnchor || null;
+  const queries = cityPart ? [`${locality}, ${cityPart}, Danmark`, `${locality}, Danmark`] : [`${locality}, Danmark`];
+  const vb = postcodeAnchor
+    ? `&bounded=1&viewbox=${(postcodeAnchor.lon - 0.24).toFixed(4)},${(postcodeAnchor.lat + 0.15).toFixed(4)},${(postcodeAnchor.lon + 0.24).toFixed(4)},${(postcodeAnchor.lat - 0.15).toFixed(4)}`
+    : '';
+  for (const q of queries) {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&countrycodes=dk&addressdetails=1&limit=5${vb}&q=${encodeURIComponent(q)}`,
+        { headers: { accept: 'application/json' } }
+      );
+      if (!res.ok) continue;
+      let items = await res.json();
+      if (postcodeAnchor) {
+        items = items.filter(
+          (it) =>
+            Number.isFinite(Number(it.lat)) &&
+            Number.isFinite(Number(it.lon)) &&
+            distMeters({ lat: Number(it.lat), lon: Number(it.lon) }, postcodeAnchor) <= 18000
+        );
+      }
+      const placeHit =
+        items.find(
+          (it) =>
+            it.class === 'place' &&
+            /^(village|hamlet|town|suburb|neighbourhood|quarter|city)$/i.test(it.type || '')
+        ) || items.find((it) => it.class === 'boundary' && it.type === 'administrative');
+      if (placeHit && Number.isFinite(Number(placeHit.lat)) && Number.isFinite(Number(placeHit.lon))) {
+        return { lat: Number(placeHit.lat), lon: Number(placeHit.lon), label: placeHit.display_name };
+      }
+    } catch {}
+  }
+  return postcodeAnchor || null;
 }
 
 async function locateFromAiInfo(info) {
@@ -1788,9 +1842,12 @@ async function locateFromAiInfo(info) {
     rawTitle.match(/(?:,\s*|\b)(\d{4}\s+[^\d,;]+)$/) ||
     rawTitle.match(/,\s*([^\d,;]+)$/);
   const cityPart = cityMatch ? cityMatch[1].trim() : '';
+  const wantedPostcode =
+    extractDanishPostcode(cityPart) || extractDanishPostcode(rawAddr) || extractDanishPostcode(rawTitle);
+  const postcodeAnchor = wantedPostcode ? await geocodePostcodeAnchorDAWA(wantedPostcode) : null;
   const locality = extractLocalityHint(info, cityPart);
-  const localityAnchor = locality ? await geocodeLocalityAnchor(locality) : null;
-  const searchCity = locality || cityPart;
+  const localityAnchor = (locality ? await geocodeLocalityAnchor(locality, cityPart, postcodeAnchor) : null) || postcodeAnchor;
+  const searchCity = cityPart || locality;
 
   const closureLocs = Array.isArray(info?.closureLocations)
     ? info.closureLocations.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 6)

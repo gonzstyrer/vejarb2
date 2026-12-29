@@ -31,6 +31,29 @@ export function isSafePreviewDataUrl(url) {
   return /^data:(?:application\/pdf|image\/(?:png|jpeg|webp));base64,[A-Za-z0-9+/=\s]+$/i.test(String(url || '').trim());
 }
 
+export function extractDanishPostcode(text) {
+  const m = String(text || '').match(/\b([1-9]\d{3})\b/);
+  return m ? m[1] : '';
+}
+
+export function filterNominatimItemsByPostcode(items, wantedPostcode, anchorPt = null, distFn = null) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const pc = String(wantedPostcode || '').trim();
+  if (!pc) return items;
+  const exact = items.filter((it) => String(it?.address?.postcode || '').trim() === pc);
+  if (exact.length) return exact;
+  // Allow nearby border-crossing hits within 18 km of the postcode/locality anchor,
+  // but reject hits explicitly tagged with a different postcode far away (e.g. 2820 Gentofte when 9520 Skørping was requested).
+  return items.filter((it) => {
+    const itemPc = String(it?.address?.postcode || '').trim();
+    if (anchorPt && typeof distFn === 'function') {
+      const d = distFn({ lat: Number(it.lat), lon: Number(it.lon) }, anchorPt);
+      if (Number.isFinite(d)) return d <= 18000;
+    }
+    return !itemPc || itemPc === pc;
+  });
+}
+
 export const DANISH_SIGNS_GUIDE = `Generelle regler for danske vejarbejds-skilteplaner (afmærkningsbekendtgørelsen) og bus-omlægningskort:
 - USIKKERHED / TVIVL: Gæt ALDRIG vejnavne, husnumre, kryds eller GPS-koordinater. Hvis et felt ikke kan aflæses sikkert på planen, skal det være null (for tal/objekter), [] (for lister) eller "" (for tekst) — eller "ukendt" i beskrivelsen.
 - FAKTISK PLACERING FREM FOR TITEL: På almindelige skilteplaner kan projektets titel eller filnavn nævne en nærliggende hovedvej, selvom spærringen sidder på en sidevej, eller en gade kan skifte navn på hver side af et hovedkryds. Aflæs altid vejnavne direkte på selve kortet, følg pilen fra hvert skilt ind på den konkrete vej, og angiv de to nærmeste krydsende tværveje på hver side af spærringen i "betweenCrossStreets" hvis de er synlige.

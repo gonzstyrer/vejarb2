@@ -7,6 +7,8 @@ import {
   escapeHtml,
   getSafeRawPreviewMime,
   isSafePreviewDataUrl,
+  extractDanishPostcode,
+  filterNominatimItemsByPostcode,
   DANISH_SIGNS_GUIDE,
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
@@ -135,6 +137,20 @@ await test('rå fane-åbning tillader kun PDF, PNG, JPEG og WebP (blokerer SVG/H
   assert.equal(isSafePreviewDataUrl('data:application/pdf;base64,JVBERi0='), true);
   assert.equal(isSafePreviewDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
   assert.equal(isSafePreviewDataUrl('javascript:alert(1)'), false);
+});
+
+await test('postnummer-vagt afviser geokodning i forkert landsdel', () => {
+  assert.equal(extractDanishPostcode('Lyngbyvej, Lyngby, 9520 Skørping'), '9520');
+  assert.equal(extractDanishPostcode('Vejnavn uden postnr'), '');
+  const wrongRegionOnly = [{ lat: '55.755', lon: '12.525', address: { postcode: '2820' } }];
+  assert.equal(filterNominatimItemsByPostcode(wrongRegionOnly, '9520').length, 0);
+  const mixed = [
+    { lat: '55.755', lon: '12.525', address: { postcode: '2820' } },
+    { lat: '56.835', lon: '10.032', address: { postcode: '9520' } },
+  ];
+  const kept = filterNominatimItemsByPostcode(mixed, '9520');
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].address.postcode, '9520');
 });
 
 await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræftelse', () => {
