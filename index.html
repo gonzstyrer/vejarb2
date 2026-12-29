@@ -28,7 +28,7 @@
       integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229p" />
+    <link rel="stylesheet" href="styles.css?v=20261229u" />
   </head>
   <body>
     <header class="topbar">
@@ -166,6 +166,17 @@
             </button>
           </div>
           <div id="ai-box" class="ai-box hidden"></div>
+          <div id="pass2-confirm-box" class="pass2-confirm-box hidden">
+            <div id="pass2-confirm-text" class="pass2-confirm-text"></div>
+            <div class="pass2-confirm-actions">
+              <button id="btn-run-pass2" class="btn btn-gemini btn-small" type="button">
+                🗺️ Fortsæt med OSM-kortmatch (Trin 2)
+              </button>
+              <button id="btn-skip-pass2" class="btn btn-ghost btn-small" type="button">
+                Spring over
+              </button>
+            </div>
+          </div>
 
           <details class="copilot-bridge">
             <summary>💬 Brug Gemini / M365 Copilot (uden API-nøgle)</summary>
@@ -287,6 +298,12 @@
             <option value="flash">Hurtig — Flash på begge trin</option>
           </select>
         </div>
+        <div class="form-row">
+          <label class="settings-check-row">
+            <input id="ai-pause-pass1-check" type="checkbox" />
+            <span>Pause efter Trin 1 før OSM-kortmatch (anbefalet — tjek placering og spar kredit)</span>
+          </label>
+        </div>
 
         <hr class="settings-divider" />
 
@@ -343,6 +360,6 @@
       integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
       crossorigin=""
     ></script>
-    <script type="module" src="app.js?v=20261229t"></script>
+    <script type="module" src="app.js?v=20261229u"></script>
   </body>
 </html>

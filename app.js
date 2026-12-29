@@ -23,6 +23,7 @@ import {
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
 const AI_MODE_STORAGE = 'vejarb_ai_mode';
+const PAUSE_PASS1_STORAGE = 'vejarb_pause_after_pass1';
 const CORRECTIONS_STORAGE = 'vejarb_saved_corrections';
 const MAX_SAVED_CORRECTIONS = 100;
 const MAX_PLANS = 6;
@@ -37,6 +38,13 @@ function getAiMode() {
     if (v === 'pro' || v === 'balanced' || v === 'flash') return v;
   } catch {}
   return 'pro';
+}
+
+function shouldPauseAfterPass1() {
+  try {
+    return localStorage.getItem(PAUSE_PASS1_STORAGE) !== '0';
+  } catch {}
+  return true;
 }
 
 const state = {
@@ -76,6 +84,7 @@ const state = {
   currentAddress: '',
   pdfCoords: null,
   aiInfo: null,
+  pendingPass2: null,
 };
 
 // Leaflet map setup
@@ -110,6 +119,19 @@ function setCenter(lat, lon, pan = true) {
     state.lat = Number(pos.lat.toFixed(6));
     state.lon = Number(pos.lng.toFixed(6));
     if (coordsEl) coordsEl.value = `${state.lat.toFixed(6)}, ${state.lon.toFixed(6)}`;
+    if (state.pendingPass2) {
+      if (state.closurePts.length || state.extraClosureSegments.length) {
+        state.closurePts = [];
+        state.extraClosureSegments = [];
+        redrawUserLines();
+      }
+      state.pendingPass2.locatedVia = 'manuelt valgt placering på kortet';
+      showPass2ConfirmBox(
+        state.pendingPass2.locatedVia,
+        '📍 Ny placering valgt på kortet — klik Fortsæt for at køre OSM-kortmatch (Trin 2) her.'
+      );
+      setStatus('Ny placering valgt på kortet. Klik "Fortsæt med OSM-kortmatch (Trin 2)" for at matche skilteplanen her.');
+    }
   });
   if (pan) map.setView([state.lat, state.lon], Math.max(map.getZoom(), 15));
 }
@@ -2515,6 +2537,7 @@ function clearAllPlans() {
   state.activePlanIdx = 0;
   $('file-input').value = '';
   $('ai-box').classList.add('hidden');
+  hidePass2ConfirmBox();
   $('crop-preview-box').classList.add('hidden');
   state.cropBase64 = null;
   state.cropMime = null;
@@ -2725,6 +2748,7 @@ async function addPlanFiles(fileList) {
   if (isFreshCase) {
     setSplitCompare(false);
     $('ai-box').classList.add('hidden');
+    hidePass2ConfirmBox();
     $('crop-preview-box').classList.add('hidden');
     state.cropBase64 = null;
     state.cropMime = null;
@@ -2907,7 +2931,126 @@ $('btn-run-ai').addEventListener('click', async () => {
   }
 });
 
+function hidePass2ConfirmBox() {
+  state.pendingPass2 = null;
+  const box = $('pass2-confirm-box');
+  if (box) box.classList.add('hidden');
+}
+
+function showPass2ConfirmBox(locatedVia, customText = '') {
+  const box = $('pass2-confirm-box');
+  const textEl = $('pass2-confirm-text');
+  if (!box || !textEl) return;
+  if (customText) {
+    textEl.textContent = customText;
+  } else if (locatedVia) {
+    textEl.textContent =
+      'Trin 1 færdig — tjek på kortet om den blå nål er i det rigtige område. Træk evt. den blå nål til det rigtige sted før du fortsætter med OSM-kortmatch (Trin 2).';
+  } else {
+    textEl.textContent =
+      'Trin 1 kunne ikke finde stedet automatisk. Træk den blå nål på kortet til det rigtige område, og klik derefter Fortsæt for at køre OSM-kortmatch (Trin 2).';
+  }
+  box.classList.toggle('is-warning', !locatedVia && !customText);
+  box.classList.remove('hidden');
+}
+
+async function executePass2Ground(pending) {
+  if (!pending) return;
+  const { info, pass2Tier, localKey, fallbackKey } = pending;
+  const warnings = [...(pending.warnings || [])];
+  let locatedVia = pending.locatedVia || '';
+  let groundOk = false;
+  let groundMeta = null;
+
+  const aiBox = $('ai-box');
+  aiBox.classList.remove('hidden');
+  aiBox.classList.add('is-loading');
+  aiBox.textContent = '🗺️ Finjusterer spærring mod OpenStreetMap-kort...';
+
+  try {
+    const groundRes = await refineClosureWithOsmVisualGround(
+      localKey,
+      info,
+      (msg) => {
+        aiBox.textContent = msg;
+      },
+      pass2Tier,
+      fallbackKey
+    );
+    if (groundRes?.model) info._pass2Model = groundRes.model;
+    if (Array.isArray(groundRes?.usages) && groundRes.usages.length) {
+      info._usages = Array.isArray(info._usages) ? info._usages : [];
+      info._usages.push(...groundRes.usages);
+    }
+    if (groundRes?.usedFallbackKey && groundRes?.model) {
+      warnings.push(`Brugte gratis backup-nøgle i kortmatch (${groundRes.model})`);
+    } else if (groundRes?.fellBack && groundRes?.model) {
+      warnings.push(`Pro-model utilgængelig i kortmatch — brugte ${groundRes.model}`);
+    }
+    if (groundRes?.ok && groundRes.label) {
+      locatedVia = groundRes.label;
+      groundOk = true;
+      groundMeta = { notes: groundRes.notes || '', o45Markers: groundRes.o45Markers || [] };
+    } else if (groundRes?.reason) {
+      warnings.push(`OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`);
+    }
+  } catch (groundErr) {
+    warnings.push(`OSM-kortfinjustering fejlede (${groundErr.message || 'ukendt fejl'}) — viser grovere trin 1-placering`);
+  } finally {
+    aiBox.classList.remove('is-loading');
+  }
+
+  hidePass2ConfirmBox();
+
+  if (info?.confidence === 'low' && !warnings.length) {
+    warnings.push('AI er usikker på aflæsningen — kontrollér den røde strækning ekstra grundigt');
+  }
+  state.groundWarning = warnings.join(' · ');
+
+  state.closureSource = groundOk ? 'ai-osm' : 'ai-coarse';
+  state.closureConfirmed = false;
+  captureAiBaseline(info, groundMeta);
+  updateClosureConfirmUI();
+
+  renderAiBox(info, '🤖 AI-aflæsning', locatedVia, state.groundWarning);
+  setStatus(
+    locatedVia
+      ? `Skilteplan aflæst — punkt sat via ${locatedVia}.${state.groundWarning ? ` ⚠️ ${state.groundWarning}.` : ''} Kontrollér evt. den røde strækning og klik "Tjek busruter".`
+      : 'Skilteplan aflæst, men adressen kunne ikke findes på kortet. Tegn den spærrede strækning direkte på kortet.',
+    !locatedVia
+  );
+}
+
+$('btn-run-pass2')?.addEventListener('click', async () => {
+  const pending = state.pendingPass2;
+  if (!pending) return;
+  const btnRun = $('btn-run-pass2');
+  const btnSkip = $('btn-skip-pass2');
+  const btnAi = $('btn-run-ai');
+  const origLabel = btnRun.textContent;
+  btnRun.disabled = true;
+  if (btnSkip) btnSkip.disabled = true;
+  if (btnAi) btnAi.disabled = true;
+  btnRun.classList.add('is-loading');
+  btnRun.textContent = 'Kører OSM-kortmatch (Trin 2)...';
+  try {
+    await executePass2Ground(pending);
+  } finally {
+    btnRun.disabled = false;
+    if (btnSkip) btnSkip.disabled = false;
+    if (btnAi) btnAi.disabled = false;
+    btnRun.classList.remove('is-loading');
+    btnRun.textContent = origLabel;
+  }
+});
+
+$('btn-skip-pass2')?.addEventListener('click', () => {
+  hidePass2ConfirmBox();
+  setStatus('OSM-kortmatch (Trin 2) sprunget over. Kontrollér evt. den røde strækning og klik "Tjek busruter".');
+});
+
 async function runAiAnalysis(localKey, fallbackKey = '') {
+  hidePass2ConfirmBox();
   const aiBox = $('ai-box');
   const planImages = getPlanImagesForAi();
   const planCount = planImages.length;
@@ -2977,42 +3120,51 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
     } else if (info?._fellBack && info?._model) {
       warnings.push(`Pro-model utilgængelig i trin 1 — brugte ${info._model}`);
     }
-    let locatedVia = await locateFromAiInfo(info);
-    let groundOk = false;
-    let groundMeta = null;
+    const locatedVia = await locateFromAiInfo(info);
+    const canRunPass2 = Boolean(localKey || fallbackKey || state.hasServerGeminiKey);
 
-    // Pass 2: Visual Map Grounding against a real stitched OpenStreetMap tile image with 0-1000 coordinate grid
-    if (locatedVia && (localKey || fallbackKey || state.hasServerGeminiKey)) {
-      try {
-        aiBox.textContent = '🗺️ Finjusterer spærring mod OpenStreetMap-kort...';
-        const groundRes = await refineClosureWithOsmVisualGround(
-          localKey,
-          info,
-          (msg) => {
-            aiBox.textContent = msg;
-          },
-          pass2Tier,
-          fallbackKey
-        );
-        if (groundRes?.model) info._pass2Model = groundRes.model;
-        if (Array.isArray(groundRes?.usages) && groundRes.usages.length) {
-          info._usages.push(...groundRes.usages);
-        }
-        if (groundRes?.usedFallbackKey && groundRes?.model) {
-          warnings.push(`Brugte gratis backup-nøgle i kortmatch (${groundRes.model})`);
-        } else if (groundRes?.fellBack && groundRes?.model) {
-          warnings.push(`Pro-model utilgængelig i kortmatch — brugte ${groundRes.model}`);
-        }
-        if (groundRes?.ok && groundRes.label) {
-          locatedVia = groundRes.label;
-          groundOk = true;
-          groundMeta = { notes: groundRes.notes || '', o45Markers: groundRes.o45Markers || [] };
-        } else if (groundRes?.reason) {
-          warnings.push(`OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`);
-        }
-      } catch (groundErr) {
-        warnings.push(`OSM-kortfinjustering fejlede (${groundErr.message || 'ukendt fejl'}) — viser grovere trin 1-placering`);
+    // Optional pause between Pass 1 (reading plan) and Pass 2 (OSM visual grounding)
+    if (canRunPass2 && shouldPauseAfterPass1()) {
+      const pass1Warnings = [...warnings];
+      if (info?.confidence === 'low' && !pass1Warnings.length) {
+        pass1Warnings.push('AI er usikker på aflæsningen — kontrollér placeringen ekstra grundigt');
       }
+      state.groundWarning = pass1Warnings.join(' · ');
+      state.closureSource = 'ai-coarse';
+      state.closureConfirmed = false;
+      captureAiBaseline(info, null);
+      updateClosureConfirmUI();
+
+      renderAiBox(info, '🤖 AI-aflæsning (Trin 1)', locatedVia, state.groundWarning);
+      state.pendingPass2 = {
+        info,
+        locatedVia,
+        warnings: [...warnings],
+        pass2Tier,
+        localKey,
+        fallbackKey,
+      };
+      showPass2ConfirmBox(locatedVia);
+      setStatus(
+        locatedVia
+          ? `Trin 1 færdig (${locatedVia}). Tjek om kortet er i det rigtige område, flyt evt. den blå nål, og klik "Fortsæt med OSM-kortmatch (Trin 2)" eller "Spring over".`
+          : 'Trin 1 færdig, men adressen blev ikke fundet automatisk. Træk den blå nål på kortet til det rigtige område og klik "Fortsæt med OSM-kortmatch (Trin 2)".',
+        !locatedVia
+      );
+      return;
+    }
+
+    // Automatic Pass 2 when pause setting is disabled
+    if (locatedVia && canRunPass2) {
+      await executePass2Ground({
+        info,
+        locatedVia,
+        warnings: [...warnings],
+        pass2Tier,
+        localKey,
+        fallbackKey,
+      });
+      return;
     }
 
     if (info?.confidence === 'low' && !warnings.length) {
@@ -3020,9 +3172,9 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
     }
     state.groundWarning = warnings.join(' · ');
 
-    state.closureSource = groundOk ? 'ai-osm' : 'ai-coarse';
+    state.closureSource = 'ai-coarse';
     state.closureConfirmed = false;
-    captureAiBaseline(info, groundMeta);
+    captureAiBaseline(info, null);
     updateClosureConfirmUI();
 
     renderAiBox(info, '🤖 AI-aflæsning', locatedVia, state.groundWarning);
@@ -5313,6 +5465,8 @@ $('btn-settings').addEventListener('click', () => {
   if (fbInput) fbInput.value = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
   const modeSel = $('ai-mode-select');
   if (modeSel) modeSel.value = getAiMode();
+  const pauseChk = $('ai-pause-pass1-check');
+  if (pauseChk) pauseChk.checked = shouldPauseAfterPass1();
   renderCorrectionsList();
   $('settings-dialog').showModal();
 });
@@ -5338,6 +5492,12 @@ $('btn-save-settings').addEventListener('click', () => {
   if (modeSel && ['pro', 'balanced', 'flash'].includes(modeSel.value)) {
     try {
       localStorage.setItem(AI_MODE_STORAGE, modeSel.value);
+    } catch {}
+  }
+  const pauseChk = $('ai-pause-pass1-check');
+  if (pauseChk) {
+    try {
+      localStorage.setItem(PAUSE_PASS1_STORAGE, pauseChk.checked ? '1' : '0');
     } catch {}
   }
   if (state.imageBase64 && (val || fbVal || state.hasServerGeminiKey)) {
