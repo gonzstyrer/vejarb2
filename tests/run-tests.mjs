@@ -93,6 +93,8 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   for (const id of [
     'dropzone',
+    'btn-open-tab',
+    'preview-thumb-wrap',
     'btn-run-ai',
     'ai-box',
     'closure-confirm-box',

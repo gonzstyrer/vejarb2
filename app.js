@@ -36,6 +36,7 @@ const state = {
   imageBase64: null,
   imageMime: null,
   previewDataUrl: null,
+  fileObjectUrl: null,
   pdfPage: null,
   cropBase64: null,
   cropMime: null,
@@ -1670,10 +1671,38 @@ async function generateAutoCropForImage(dataUrl) {
   }
 }
 
+function setFileObjectUrl(file) {
+  if (state.fileObjectUrl) {
+    try {
+      URL.revokeObjectURL(state.fileObjectUrl);
+    } catch {}
+    state.fileObjectUrl = null;
+  }
+  if (!file) return;
+  try {
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+    const blob = isPdf && file.type !== 'application/pdf'
+      ? new Blob([file], { type: 'application/pdf' })
+      : file;
+    state.fileObjectUrl = URL.createObjectURL(blob);
+  } catch {
+    state.fileObjectUrl = null;
+  }
+}
+
+function openUploadedInNewTab(e) {
+  if (e) e.stopPropagation();
+  const url = state.fileObjectUrl || state.previewDataUrl;
+  if (!url) return;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 // Handle PDF or image upload
 async function handleFile(file) {
   if (!file) return;
+  setFileObjectUrl(file);
   $('plan-filename').textContent = file.name;
+  $('plan-filename').title = file.name;
   $('dropzone-empty').classList.add('hidden');
   $('dropzone-preview').classList.remove('hidden');
   $('ai-box').classList.add('hidden');
@@ -3229,9 +3258,12 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
 // Drag & drop events
 const dropzone = $('dropzone');
 dropzone.addEventListener('click', (e) => {
-  if (e.target.closest('button')) return;
+  if (e.target.closest('button, a, #preview-thumb-wrap')) return;
   $('file-input').click();
 });
+$('btn-open-tab')?.addEventListener('click', openUploadedInNewTab);
+$('preview-thumb-wrap')?.addEventListener('click', openUploadedInNewTab);
+window.addEventListener('beforeunload', () => setFileObjectUrl(null));
 $('file-input').addEventListener('change', (e) => handleFile(e.target.files[0]));
 dropzone.addEventListener('dragover', (e) => {
   e.preventDefault();
@@ -3292,6 +3324,7 @@ $('btn-clear-file').addEventListener('click', (e) => {
   state.imageBase64 = null;
   state.fileName = '';
   state.previewDataUrl = null;
+  setFileObjectUrl(null);
   state.pdfPage = null;
   state.cropBase64 = null;
   state.cropMime = null;

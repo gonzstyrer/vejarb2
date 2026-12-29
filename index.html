@@ -27,7 +27,7 @@
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229a" />
+    <link rel="stylesheet" href="styles.css?v=20261229b" />
   </head>
   <body>
     <header class="topbar">
@@ -78,10 +78,16 @@
               <p class="muted">eller klik for at vælge fil, eller tryk <strong>Ctrl+V</strong> for at indsætte billede</p>
             </div>
             <div id="dropzone-preview" class="dropzone-preview hidden">
-              <img id="plan-preview-img" alt="Forhåndsvisning af skilteplan" />
+              <div id="preview-thumb-wrap" class="preview-thumb-wrap" title="Klik for at åbne skilteplanen i ny fane">
+                <img id="plan-preview-img" alt="Forhåndsvisning af skilteplan" />
+                <span class="preview-open-badge" aria-hidden="true">↗</span>
+              </div>
               <div class="preview-meta">
                 <span id="plan-filename" class="filename"></span>
                 <div class="preview-actions">
+                  <button id="btn-open-tab" class="btn btn-small btn-primary" type="button" title="Åbn original PDF eller billede i fuld opløsning i ny fane">
+                    ↗ Åbn i ny fane
+                  </button>
                   <button id="btn-open-crop" class="btn btn-small btn-secondary" type="button">🔍 Zoom-udsnit</button>
                   <button id="btn-clear-file" class="btn btn-small btn-ghost" type="button">Fjern</button>
                 </div>
@@ -236,6 +242,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229a"></script>
+    <script type="module" src="app.js?v=20261229b"></script>
   </body>
 </html>
