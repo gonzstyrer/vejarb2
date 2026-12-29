@@ -11,7 +11,7 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229s';
+} from './shared-ai.js?v=20261229t';
 import {
   toMetersXY,
   polyLengthM,
@@ -877,13 +877,36 @@ async function geocodeAddressNominatim(query, anchorPt = null) {
     }
   };
 
+  const fetchStructured = async (streetName, pc) => {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&countrycodes=dk&addressdetails=1&limit=5&street=${encodeURIComponent(streetName)}&postalcode=${encodeURIComponent(pc)}`,
+        { headers: { accept: 'application/json' } }
+      );
+      if (!res.ok) return [];
+      return (await res.json()).filter(
+        (it) => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lon))
+      );
+    } catch {
+      return [];
+    }
+  };
+
   let items = filterNominatimItemsByPostcode(await fetchItems(q, null), wantedPc, anchorPt, distMeters);
   const mainPart = q.split(',')[0].trim();
-  // If full query with village name didn't match (e.g. "Lyngbyvej, Lyngby, 9520 Skørping"),
-  // try street + postcode before falling back to bare street name.
+  // If full query with town/village name didn't match (e.g. OSM omits "Skørping" on rural roads in 9520),
+  // try structured street + postalcode (unbounded so a shifted anchor can never hide the real postcode).
   if (!items.length && wantedPc && mainPart) {
     items = filterNominatimItemsByPostcode(
-      await fetchItems(`${mainPart}, ${wantedPc}`, anchorPt),
+      await fetchStructured(mainPart, wantedPc),
+      wantedPc,
+      anchorPt,
+      distMeters
+    );
+  }
+  if (!items.length && wantedPc && mainPart) {
+    items = filterNominatimItemsByPostcode(
+      await fetchItems(`${mainPart}, ${wantedPc}`, null),
       wantedPc,
       anchorPt,
       distMeters
@@ -1771,17 +1794,23 @@ function extractLocalityHint(info, cityPart) {
 
 const postcodeAnchorCache = new Map();
 
-async function geocodePostcodeAnchorDAWA(postcode) {
+async function geocodePostcodeAnchor(postcode) {
   const pc = String(postcode || '').trim();
   if (!/^[1-9]\d{3}$/.test(pc)) return null;
   if (postcodeAnchorCache.has(pc)) return postcodeAnchorCache.get(pc);
+  // Primary: Nominatim structured postalcode lookup (no API token required; DAWA now returns 401)
   try {
-    const res = await fetch(`https://api.dataforsyningen.dk/postnumre/${encodeURIComponent(pc)}`);
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&countrycodes=dk&addressdetails=1&limit=3&postalcode=${encodeURIComponent(pc)}`,
+      { headers: { accept: 'application/json' } }
+    );
     if (res.ok) {
-      const data = await res.json();
-      const vc = data?.visueltcenter;
-      if (Array.isArray(vc) && vc.length === 2 && Number.isFinite(vc[0]) && Number.isFinite(vc[1])) {
-        const hit = { lat: Number(vc[1]), lon: Number(vc[0]), postcode: pc, label: `${data.nr || pc} ${data.navn || ''}`.trim() };
+      const items = await res.json();
+      const hitItem =
+        items.find((it) => it.type === 'postcode' && Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lon))) ||
+        items.find((it) => Number.isFinite(Number(it.lat)) && Number.isFinite(Number(it.lon)));
+      if (hitItem) {
+        const hit = { lat: Number(hitItem.lat), lon: Number(hitItem.lon), postcode: pc, label: hitItem.display_name || pc };
         postcodeAnchorCache.set(pc, hit);
         return hit;
       }
@@ -1793,10 +1822,21 @@ async function geocodePostcodeAnchorDAWA(postcode) {
 
 async function geocodeLocalityAnchor(locality, cityPart = '', postcodeAnchor = null) {
   if (!locality) return postcodeAnchor || null;
-  const queries = cityPart ? [`${locality}, ${cityPart}, Danmark`, `${locality}, Danmark`] : [`${locality}, Danmark`];
+  const hasPc = Boolean(extractDanishPostcode(cityPart));
+  // Never fall back to an unbounded nationwide village search when a postcode is known
+  // (e.g. "Lyngby, Danmark" would jump 250 km to Kongens Lyngby instead of Lyngby near 9520 Skørping).
+  const queries = postcodeAnchor
+    ? [locality, ...(cityPart ? [`${locality}, ${cityPart}, Danmark`] : [])]
+    : cityPart
+      ? [`${locality}, ${cityPart}, Danmark`]
+      : [`${locality}, Danmark`];
   const vb = postcodeAnchor
-    ? `&bounded=1&viewbox=${(postcodeAnchor.lon - 0.24).toFixed(4)},${(postcodeAnchor.lat + 0.15).toFixed(4)},${(postcodeAnchor.lon + 0.24).toFixed(4)},${(postcodeAnchor.lat - 0.15).toFixed(4)}`
+    ? `&bounded=1&viewbox=${(postcodeAnchor.lon - 0.25).toFixed(4)},${(postcodeAnchor.lat + 0.16).toFixed(4)},${(postcodeAnchor.lon + 0.25).toFixed(4)},${(postcodeAnchor.lat - 0.16).toFixed(4)}`
     : '';
+  if (hasPc && !postcodeAnchor) {
+    // Postcode lookup failed — avoid risky bare locality lookup
+    return null;
+  }
   for (const q of queries) {
     try {
       const res = await fetch(
@@ -1844,7 +1884,7 @@ async function locateFromAiInfo(info) {
   const cityPart = cityMatch ? cityMatch[1].trim() : '';
   const wantedPostcode =
     extractDanishPostcode(cityPart) || extractDanishPostcode(rawAddr) || extractDanishPostcode(rawTitle);
-  const postcodeAnchor = wantedPostcode ? await geocodePostcodeAnchorDAWA(wantedPostcode) : null;
+  const postcodeAnchor = wantedPostcode ? await geocodePostcodeAnchor(wantedPostcode) : null;
   const locality = extractLocalityHint(info, cityPart);
   const localityAnchor = (locality ? await geocodeLocalityAnchor(locality, cityPart, postcodeAnchor) : null) || postcodeAnchor;
   const searchCity = cityPart || locality;

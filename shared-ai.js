@@ -42,10 +42,11 @@ export function filterNominatimItemsByPostcode(items, wantedPostcode, anchorPt =
   if (!pc) return items;
   const exact = items.filter((it) => String(it?.address?.postcode || '').trim() === pc);
   if (exact.length) return exact;
-  // Allow nearby border-crossing hits within 18 km of the postcode/locality anchor,
-  // but reject hits explicitly tagged with a different postcode far away (e.g. 2820 Gentofte when 9520 Skørping was requested).
+  // Allow nearby border-crossing hits (same postal region / first digit AND within 18 km of a verified anchor),
+  // but strictly reject hits tagged with a postcode from a different region (e.g. 2820 vs 9520).
   return items.filter((it) => {
     const itemPc = String(it?.address?.postcode || '').trim();
+    if (itemPc && itemPc[0] !== pc[0]) return false;
     if (anchorPt && typeof distFn === 'function') {
       const d = distFn({ lat: Number(it.lat), lon: Number(it.lon) }, anchorPt);
       if (Number.isFinite(d)) return d <= 18000;

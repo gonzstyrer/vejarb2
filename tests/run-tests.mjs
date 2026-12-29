@@ -144,6 +144,17 @@ await test('postnummer-vagt afviser geokodning i forkert landsdel', () => {
   assert.equal(extractDanishPostcode('Vejnavn uden postnr'), '');
   const wrongRegionOnly = [{ lat: '55.755', lon: '12.525', address: { postcode: '2820' } }];
   assert.equal(filterNominatimItemsByPostcode(wrongRegionOnly, '9520').length, 0);
+  // Even if anchorPt were poisoned near Gentofte, cross-region postcode 2820 must still be rejected for 9520
+  assert.equal(
+    filterNominatimItemsByPostcode(wrongRegionOnly, '9520', { lat: 55.755, lon: 12.525 }, () => 0).length,
+    0
+  );
+  // Border village in 9575 (8 km from 9520) IS allowed when near the verified postcode anchor
+  const borderVillage = [{ lat: '56.8436', lon: '10.0398', address: { postcode: '9575' } }];
+  assert.equal(
+    filterNominatimItemsByPostcode(borderVillage, '9520', { lat: 56.844, lon: 9.905 }, () => 8200).length,
+    1
+  );
   const mixed = [
     { lat: '55.755', lon: '12.525', address: { postcode: '2820' } },
     { lat: '56.835', lon: '10.032', address: { postcode: '9520' } },
