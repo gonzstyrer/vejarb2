@@ -133,7 +133,16 @@ async function analyzePlanWithGemini({
 
 export function createVejarbServer() {
   return http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    let url;
+    try {
+      const hostHeader = req.headers.host;
+      if (hostHeader !== undefined && !/^[a-z0-9.\-:\[\]]+$/i.test(String(hostHeader))) {
+        throw new TypeError('Invalid Host header');
+      }
+      url = new URL(req.url || '/', `http://${hostHeader || '127.0.0.1'}`);
+    } catch {
+      return sendJson(res, 400, { error: 'Ugyldig URL eller Host-header.' });
+    }
 
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, { hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY) });

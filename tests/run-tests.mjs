@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -79,6 +80,30 @@ try {
       assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
     });
   }
+
+  const sendRawHttp = (rawRequest) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect(port, address, () => socket.write(rawRequest));
+      let data = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk) => { data += chunk; });
+      socket.on('end', () => resolve(data));
+      socket.on('error', reject);
+    });
+
+  await test('returnerer HTTP 400 ved ugyldig Host-header uden at stoppe serveren', async () => {
+    const rawResp = await sendRawHttp('GET / HTTP/1.1\r\nHost: invalid:99999\r\nConnection: close\r\n\r\n');
+    assert.ok(rawResp.startsWith('HTTP/1.1 400 '), `Forventede HTTP 400, fik: ${rawResp.split('\r\n')[0]}`);
+    const followUp = await fetch(`${baseUrl}/api/config`);
+    assert.equal(followUp.status, 200, 'Serveren skal fortsat svare 200 efter ugyldig Host-header');
+  });
+
+  await test('returnerer HTTP 400 ved ugyldig URL uden at stoppe serveren', async () => {
+    const rawResp = await sendRawHttp('GET http://[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+    assert.ok(rawResp.startsWith('HTTP/1.1 400 '), `Forventede HTTP 400, fik: ${rawResp.split('\r\n')[0]}`);
+    const followUp = await fetch(`${baseUrl}/api/config`);
+    assert.equal(followUp.status, 200, 'Serveren skal fortsat svare 200 efter ugyldig URL');
+  });
 } finally {
   await new Promise((resolve) => server.close(resolve));
 }
@@ -147,6 +172,14 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Mangler id="${id}" i index.html`);
   }
+  assert.ok(
+    html.includes('integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"'),
+    'Mangler SRI integrity-hash på Leaflet CSS'
+  );
+  assert.ok(
+    html.includes('integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"'),
+    'Mangler SRI integrity-hash på Leaflet JS'
+  );
 });
 
 console.log('\n=== 3. Én fælles prompt uden lokal overfitting ===');
