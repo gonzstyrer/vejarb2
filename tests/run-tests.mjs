@@ -16,6 +16,7 @@ import {
   minDistBetweenPolylines,
   polyLengthM,
   trimPolyEnd,
+  trimOsrmRouteToPreferredRoad,
   getDefaultCheckDates,
   checkRoutesShared,
 } from '../shared-routes.js';
@@ -223,6 +224,38 @@ await test('polyLengthM, trimPolyEnd og minDistBetweenPolylines regner korrekt',
   // Default dates returns 7 days Mon-Sun
   const dates = getDefaultCheckDates();
   assert.equal(dates.length, 7);
+
+  // OSRM foreign-street overshoot trimming (e.g. 380 m Aggersundvej lead + 1000 m main road + 40 m Bejstrupvej tail)
+  const fakeOsrmRoute = {
+    distance: 1420,
+    geometry: {
+      coordinates: [
+        [9.278, 57.0365], // start on foreign cross road
+        [9.2786, 57.0399], // junction (~380 m north)
+        [9.295, 57.0399], // ~1000 m along target road
+        [9.2957, 57.0399], // ~40 m overshoot onto next cross road
+      ],
+    },
+    legs: [
+      {
+        steps: [
+          { name: 'Tværvej A', distance: 380 },
+          { name: 'Hovedvej B', distance: 1000 },
+          { name: 'Tværvej C', distance: 40 },
+        ],
+      },
+    ],
+  };
+  const trimmedOsrm = trimOsrmRouteToPreferredRoad(fakeOsrmRoute, 'Hovedvej B');
+  const trimmedOsrmLen = polyLengthM(trimmedOsrm, 57.0399);
+  assert.ok(
+    trimmedOsrmLen > 940 && trimmedOsrmLen < 1050,
+    `Forventede ~1000 m efter trimning af tværveje, fik ${trimmedOsrmLen.toFixed(1)} m`
+  );
+  // Multi-road preferred name keeps both roads intact
+  const keptBoth = trimOsrmRouteToPreferredRoad(fakeOsrmRoute, 'Tværvej A + Hovedvej B');
+  const keptBothLen = polyLengthM(keptBoth, 57.0399);
+  assert.ok(keptBothLen > 1320, `Forventede at begge navngivne veje bevares, fik ${keptBothLen.toFixed(1)} m`);
 });
 
 if (LIVE) {

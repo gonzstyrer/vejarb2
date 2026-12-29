@@ -7,13 +7,14 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229n';
+} from './shared-ai.js?v=20261229o';
 import {
   toMetersXY,
   polyLengthM,
   trimPolyEnd,
+  trimOsrmRouteToPreferredRoad,
   checkRoutesShared,
-} from './shared-routes.js?v=20261229a';
+} from './shared-routes.js?v=20261229o';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
@@ -202,9 +203,9 @@ function computeCorrectionDiff(beforeSegs, afterSegs) {
   if (bEnds.length && aEnds.length) {
     const refLat = bEnds[0][0];
     const distPts = (p1, p2) => {
-      const a = toMetersXY(p1[0], p1[1], refLat);
-      const b = toMetersXY(p2[0], p2[1], refLat);
-      return Math.hypot(a.x - b.x, a.y - b.y);
+      const [ax, ay] = toMetersXY(p1[0], p1[1], refLat);
+      const [bx, by] = toMetersXY(p2[0], p2[1], refLat);
+      return Math.hypot(ax - bx, ay - by);
     };
     for (const p of aEnds) {
       const dMin = Math.min(...bEnds.map((q) => distPts(p, q)));
@@ -1237,7 +1238,7 @@ function orderPointsEndToEnd(pts) {
   });
 }
 
-async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000) {
+async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000, preferredRoadName = '') {
   const fallback = o45Points.map((p) => [Number(p.lat.toFixed(6)), Number(p.lon.toFixed(6))]);
   if (o45Points.length < 2) return fallback;
   const pStart = o45Points[0];
@@ -1251,7 +1252,7 @@ async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(
-        `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`,
+        `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`,
         { signal: controller.signal }
       );
       clearTimeout(timer);
@@ -1259,9 +1260,13 @@ async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000) {
       const data = await res.json();
       const route = data.routes?.[0];
       if (!route?.geometry?.coordinates?.length) return null;
+      const trimmedPts = preferredRoadName
+        ? trimOsrmRouteToPreferredRoad(route, preferredRoadName)
+        : route.geometry.coordinates.map(([ln, lt]) => [Number(lt.toFixed(6)), Number(ln.toFixed(6))]);
+      if (!trimmedPts || trimmedPts.length < 2) return null;
       return {
-        dist: route.distance,
-        pts: route.geometry.coordinates.map(([ln, lt]) => [Number(lt.toFixed(6)), Number(ln.toFixed(6))]),
+        dist: polyLengthM(trimmedPts, trimmedPts[0][0]),
+        pts: trimmedPts,
       };
     } catch {
       return null;
@@ -3731,10 +3736,10 @@ async function routeClosurePair(pA, pB, ways = [], preferredRoadName = '') {
   if (osmPath && osmPath.length >= 2) return osmPath;
 
   const directDist = distMeters(pA, pB);
-  const fwd = await snapClosureLineToRoad([pA, pB], 12000);
+  const fwd = await snapClosureLineToRoad([pA, pB], 12000, preferredRoadName);
   const fwdLen = fwd.length >= 2 ? polyLengthM(fwd, pA.lat) : Infinity;
   if (fwdLen > Math.max(directDist * 1.22, directDist + 28)) {
-    const rev = await snapClosureLineToRoad([pB, pA], 12000);
+    const rev = await snapClosureLineToRoad([pB, pA], 12000, preferredRoadName);
     const revLen = rev.length >= 2 ? polyLengthM(rev, pA.lat) : Infinity;
     if (rev.length >= 2 && revLen < fwdLen) {
       return [...rev].reverse();
@@ -3946,7 +3951,17 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
 
   // Case C: Fallback to free (x, y) coordinates snapped via undirected OSM graph / clean 2-point OSRM
   if (latLngPts.length >= 2) {
-    return await snapPass2Segment(latLngPts, ways, segRoadHint);
+    let snapped = await snapPass2Segment(latLngPts, ways, segRoadHint);
+    if (snapped && snapped.length >= 2) {
+      const refLat = snapped[0][0];
+      if (Boolean(seg?.startOpen) && polyLengthM(snapped, refLat) > 42) {
+        snapped = trimPolyEnd(snapped, 14, false, refLat);
+      }
+      if (Boolean(seg?.endOpen) && polyLengthM(snapped, refLat) > 42) {
+        snapped = trimPolyEnd(snapped, 14, true, refLat);
+      }
+    }
+    return snapped;
   }
   return null;
 }
@@ -4216,35 +4231,55 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress, tier, fallbackKey);
   if (ground?._usage) pass2Usages.push(ground._usage);
 
-  // Only auto-widen from zoom 17 -> zoom 16 (~1.3 km x 1.3 km). Never degrade zoom 16 -> zoom 15
-  // (at zoom 15, town-center badges become cluttered and free coordinates lose street-level precision).
-  const markerNearEdge =
-    Array.isArray(ground?.o45Markers) &&
-    ground.o45Markers.some((m) => {
-      const x = Number(m?.x);
-      const y = Number(m?.y);
-      return Number.isFinite(x) && Number.isFinite(y) && (x < 55 || x > 945 || y < 55 || y > 945);
-    });
-  const wantsWider = Boolean(ground?.needsWiderMap) || (ground?.mapMatches === true && markerNearEdge);
-  if (wantsWider && cfg.zoom >= 17) {
-    const widerCfg = { zoom: 16, spanTiles: 4, overpassRadius: 700 };
-    let retryLat = centerLat;
-    let retryLon = centerLon;
+  // Auto-widen across zoom levels (up to 2 steps):
+  // - On explicit needsWiderMap: true from Gemini, always widen down to zoom 13 (~11 km x 11 km) with proportional shift.
+  // - On implicit markerNearEdge, only widen from zoom 17 -> 16 so town-center zoom 16 isn't degraded unnecessarily.
+  let curZoom = cfg.zoom;
+  let curLat = centerLat;
+  let curLon = centerLon;
+  for (let widenStep = 0; widenStep < 2; widenStep++) {
+    const markerNearEdge =
+      Array.isArray(ground?.o45Markers) &&
+      ground.o45Markers.some((m) => {
+        const x = Number(m?.x);
+        const y = Number(m?.y);
+        return Number.isFinite(x) && Number.isFinite(y) && (x < 55 || x > 945 || y < 55 || y > 945);
+      });
+    const explicitWider = Boolean(ground?.needsWiderMap);
+    const wantsWider = explicitWider
+      ? curZoom > 13
+      : ground?.mapMatches === true && markerNearEdge && curZoom >= 17;
+    if (!wantsWider) break;
+
+    const nextZoom = curZoom >= 17 ? 16 : curZoom === 16 ? 14 : curZoom === 15 ? 14 : 13;
+    const widerCfg = {
+      zoom: nextZoom,
+      spanTiles: 4,
+      overpassRadius: nextZoom >= 16 ? 700 : 0,
+    };
     const shiftVec = compassToVec(ground?.shiftDirection);
     if (shiftVec) {
-      const shiftM = 220;
-      retryLat += (shiftVec[1] * shiftM) / 111320;
-      retryLon += (shiftVec[0] * shiftM) / (111320 * Math.cos((centerLat * Math.PI) / 180));
+      const shiftByZoom = { 17: 220, 16: 700, 15: 1400, 14: 2600 };
+      const shiftM = shiftByZoom[curZoom] || 800;
+      curLat += (shiftVec[1] * shiftM) / 111320;
+      curLon += (shiftVec[0] * shiftM) / (111320 * Math.cos((curLat * Math.PI) / 180));
     }
-    if (onProgress) onProgress('🗺️ Udvider OpenStreetMap-kortet for at få hele spærringen med...');
-    const widerGrid = await buildOsmGridReference(retryLat, retryLon, widerCfg, preferredStreets);
-    if (widerGrid) {
-      const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier, fallbackKey);
-      if (widerGround?._usage) pass2Usages.push(widerGround._usage);
-      if (widerGround && widerGround.mapMatches === true && Array.isArray(widerGround.closedSegments) && widerGround.closedSegments.length) {
-        osmGrid = widerGrid;
-        ground = widerGround;
-      }
+    if (onProgress) onProgress(`🗺️ Udvider OpenStreetMap-kortet (zoom ${nextZoom}) for at få hele spærringen med...`);
+    const widerGrid = await buildOsmGridReference(curLat, curLon, widerCfg, preferredStreets);
+    if (!widerGrid) break;
+    const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier, fallbackKey);
+    if (widerGround?._usage) pass2Usages.push(widerGround._usage);
+    if (
+      widerGround &&
+      widerGround.mapMatches === true &&
+      Array.isArray(widerGround.closedSegments) &&
+      widerGround.closedSegments.length
+    ) {
+      osmGrid = widerGrid;
+      ground = widerGround;
+      curZoom = nextZoom;
+    } else {
+      break;
     }
   }
 

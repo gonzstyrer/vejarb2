@@ -123,6 +123,81 @@ export function trimPolyEnd(poly, trimM, fromEnd, refLat) {
   return fromEnd ? pts.reverse() : pts;
 }
 
+function normRoadToken(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/\b\d+[a-z]?\b/g, ' ')
+    .replace(/[^a-zæøå0-9]+/g, '')
+    .trim();
+}
+
+export function trimOsrmRouteToPreferredRoad(route, preferredRoadName = '') {
+  const coords = route?.geometry?.coordinates;
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const fullPts = coords.map(([ln, lt]) => [Number(lt.toFixed(6)), Number(ln.toFixed(6))]);
+  const prefTokens = String(preferredRoadName || '')
+    .split(/[/+,&]|\bog\b/i)
+    .map(normRoadToken)
+    .filter((s) => s.length >= 3);
+  if (!prefTokens.length) return fullPts;
+
+  const steps = (route?.legs || []).flatMap((leg) => (Array.isArray(leg?.steps) ? leg.steps : []));
+  if (steps.length < 2) return fullPts;
+
+  const matchesPref = (stepName) => {
+    const n = normRoadToken(stepName);
+    if (!n) return false;
+    return prefTokens.some((p) => n === p || n.includes(p) || p.includes(n));
+  };
+
+  let firstMatch = -1;
+  let lastMatch = -1;
+  let matchedDist = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const d = Number(steps[i]?.distance) || 0;
+    if (matchesPref(steps[i]?.name)) {
+      if (firstMatch < 0) firstMatch = i;
+      lastMatch = i;
+      matchedDist += d;
+    }
+  }
+  const totalDist = Number(route?.distance) || polyLengthM(fullPts, fullPts[0][0]);
+  if (firstMatch < 0 || matchedDist < 40 || matchedDist < totalDist * 0.35) return fullPts;
+
+  // Measure leading foreign-named overshoot steps (e.g. 380 m along a cross-road before turning onto target road)
+  let leadTrimM = 0;
+  let hasNamedLead = false;
+  for (let i = 0; i < firstMatch; i++) {
+    const nm = normRoadToken(steps[i]?.name);
+    const d = Number(steps[i]?.distance) || 0;
+    if (nm && !matchesPref(steps[i]?.name)) hasNamedLead = true;
+    leadTrimM += d;
+  }
+  if (!hasNamedLead || leadTrimM > 700 || leadTrimM < 8) leadTrimM = 0;
+
+  // Measure trailing foreign-named overshoot steps (e.g. 30 m onto next cross-road after leaving target road)
+  let tailTrimM = 0;
+  let hasNamedTail = false;
+  for (let i = lastMatch + 1; i < steps.length; i++) {
+    const nm = normRoadToken(steps[i]?.name);
+    const d = Number(steps[i]?.distance) || 0;
+    if (nm && !matchesPref(steps[i]?.name)) hasNamedTail = true;
+    tailTrimM += d;
+  }
+  if (!hasNamedTail || tailTrimM > 700 || tailTrimM < 8) tailTrimM = 0;
+
+  if (!leadTrimM && !tailTrimM) return fullPts;
+  const refLat = fullPts[0][0];
+  let out = fullPts;
+  if (leadTrimM > 0 && polyLengthM(out, refLat) - leadTrimM >= 25) {
+    out = trimPolyEnd(out, leadTrimM, false, refLat);
+  }
+  if (tailTrimM > 0 && polyLengthM(out, refLat) - tailTrimM >= 25) {
+    out = trimPolyEnd(out, tailTrimM, true, refLat);
+  }
+  return out.length >= 2 ? out : fullPts;
+}
+
 function isSparsePoly(poly, refLat) {
   if (poly.length < 2) return false;
   let totalM = 0;
