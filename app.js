@@ -2437,11 +2437,118 @@ function openUploadedInNewTab(e) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-// Split 50/50 side-by-side plan viewer with smooth zoom & pan
+// Split 50/50 side-by-side plan viewer with smooth zoom & pan + crisp live PDF vector re-rendering
+const MAX_PLAN_ZOOM = 12;
 let planZoom = 1;
 let planPanX = 0;
 let planPanY = 0;
 let planDragStart = null;
+let planHiresTimer = null;
+let planHiresSeq = 0;
+let planHiresRenderTask = null;
+
+function clearPlanHiresOverlay() {
+  if (planHiresTimer) {
+    clearTimeout(planHiresTimer);
+    planHiresTimer = null;
+  }
+  planHiresSeq++;
+  if (planHiresRenderTask) {
+    try {
+      planHiresRenderTask.cancel();
+    } catch {}
+    planHiresRenderTask = null;
+  }
+  const canvas = $('plan-compare-hires');
+  if (canvas) canvas.classList.add('hidden');
+}
+
+function schedulePlanHiresRender(delayMs = 140) {
+  if (!state.isSplitCompare) return;
+  const active = state.plans[state.activePlanIdx];
+  if (!active?.pdfPage) return;
+  if (planHiresTimer) clearTimeout(planHiresTimer);
+  planHiresTimer = setTimeout(() => {
+    planHiresTimer = null;
+    renderPlanHiresVector();
+  }, delayMs);
+}
+
+async function renderPlanHiresVector() {
+  if (!state.isSplitCompare || planDragStart) return;
+  const active = state.plans[state.activePlanIdx];
+  const pdfPage = active?.pdfPage;
+  const stage = $('plan-compare-stage');
+  const img = $('plan-compare-img');
+  const canvas = $('plan-compare-hires');
+  if (!pdfPage || !stage || !img || !canvas) return;
+
+  const stageRect = stage.getBoundingClientRect();
+  const imgRect = img.getBoundingClientRect();
+  if (stageRect.width < 20 || stageRect.height < 20 || imgRect.width < 20 || imgRect.height < 20) return;
+
+  const seq = ++planHiresSeq;
+  if (planHiresRenderTask) {
+    try {
+      planHiresRenderTask.cancel();
+    } catch {}
+    planHiresRenderTask = null;
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const wPx = Math.max(1, Math.round(stageRect.width * dpr));
+  const hPx = Math.max(1, Math.round(stageRect.height * dpr));
+
+  const leftInStage = imgRect.left - stageRect.left;
+  const topInStage = imgRect.top - stageRect.top;
+  const baseVp = pdfPage.getViewport({ scale: 1 });
+  const pdfScale = (imgRect.width / Math.max(baseVp.width, 1)) * dpr;
+  if (!Number.isFinite(pdfScale) || pdfScale <= 0) return;
+
+  const fullVp = pdfPage.getViewport({ scale: pdfScale });
+  const offCanvas = document.createElement('canvas');
+  offCanvas.width = wPx;
+  offCanvas.height = hPx;
+  const ctx = offCanvas.getContext('2d');
+  if (!ctx) return;
+
+  // Clip strictly to the PDF page rectangle inside the viewport so surrounding stage background stays transparent
+  const pageX = leftInStage * dpr;
+  const pageY = topInStage * dpr;
+  const pageW = imgRect.width * dpr;
+  const pageH = imgRect.height * dpr;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pageX, pageY, pageW, pageH);
+  ctx.clip();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(pageX, pageY, pageW, pageH);
+
+  const task = pdfPage.render({
+    canvasContext: ctx,
+    viewport: fullVp,
+    transform: [1, 0, 0, 1, pageX, pageY],
+  });
+  planHiresRenderTask = task;
+  try {
+    await task.promise;
+  } catch (err) {
+    if (err?.name === 'RenderingCancelledException') return;
+    return;
+  } finally {
+    if (planHiresRenderTask === task) planHiresRenderTask = null;
+    ctx.restore();
+  }
+
+  if (seq !== planHiresSeq || !state.isSplitCompare || planDragStart) return;
+  canvas.width = wPx;
+  canvas.height = hPx;
+  const dstCtx = canvas.getContext('2d');
+  if (!dstCtx) return;
+  dstCtx.clearRect(0, 0, wPx, hPx);
+  dstCtx.drawImage(offCanvas, 0, 0);
+  canvas.classList.remove('hidden');
+}
 
 function applyPlanCompareTransform() {
   const img = $('plan-compare-img');
@@ -2451,6 +2558,10 @@ function applyPlanCompareTransform() {
   }
   if (readout) {
     readout.textContent = `${Math.round(planZoom * 100)}%`;
+  }
+  clearPlanHiresOverlay();
+  if (!planDragStart) {
+    schedulePlanHiresRender();
   }
 }
 
@@ -2480,6 +2591,9 @@ function setSplitCompare(active) {
   if (shouldOpen) {
     updateSplitCompareActivePlan();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => schedulePlanHiresRender(40), 220);
+  } else {
+    clearPlanHiresOverlay();
   }
 
   requestAnimationFrame(() => map.invalidateSize());
@@ -4463,11 +4577,11 @@ $('preview-thumb-wrap')?.addEventListener('click', (e) => {
 });
 $('btn-close-split')?.addEventListener('click', () => setSplitCompare(false));
 $('btn-plan-zoom-in')?.addEventListener('click', () => {
-  planZoom = Math.min(5, planZoom * 1.28);
+  planZoom = Math.min(MAX_PLAN_ZOOM, planZoom * 1.35);
   applyPlanCompareTransform();
 });
 $('btn-plan-zoom-out')?.addEventListener('click', () => {
-  planZoom = Math.max(0.5, planZoom / 1.28);
+  planZoom = Math.max(0.5, planZoom / 1.35);
   applyPlanCompareTransform();
 });
 $('btn-plan-zoom-reset')?.addEventListener('click', resetPlanCompareView);
@@ -4479,9 +4593,9 @@ if (planStage) {
     (e) => {
       if (!state.isSplitCompare) return;
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
       const prevZoom = planZoom;
-      planZoom = Math.max(0.5, Math.min(5, planZoom * factor));
+      planZoom = Math.max(0.5, Math.min(MAX_PLAN_ZOOM, planZoom * factor));
       const rect = planStage.getBoundingClientRect();
       const cx = e.clientX - (rect.left + rect.width / 2);
       const cy = e.clientY - (rect.top + rect.height / 2);
@@ -4506,14 +4620,16 @@ if (planStage) {
   planStage.addEventListener('pointerup', () => {
     planDragStart = null;
     planStage.classList.remove('is-dragging');
+    schedulePlanHiresRender(60);
   });
   planStage.addEventListener('pointercancel', () => {
     planDragStart = null;
     planStage.classList.remove('is-dragging');
+    schedulePlanHiresRender(60);
   });
   planStage.addEventListener('dblclick', () => {
     if (Math.abs(planZoom - 1) < 0.15) {
-      planZoom = 2.2;
+      planZoom = 3;
     } else {
       planZoom = 1;
       planPanX = 0;
@@ -4522,6 +4638,13 @@ if (planStage) {
     applyPlanCompareTransform();
   });
 }
+
+window.addEventListener('resize', () => {
+  if (state.isSplitCompare) {
+    clearPlanHiresOverlay();
+    schedulePlanHiresRender(180);
+  }
+});
 
 document.addEventListener('keydown', (e) => {
   if (state.isSplitCompare && !$('crop-dialog')?.open && !$('settings-dialog')?.open) {

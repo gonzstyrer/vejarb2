@@ -27,7 +27,7 @@
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229n" />
+    <link rel="stylesheet" href="styles.css?v=20261229p" />
   </head>
   <body>
     <header class="topbar">
@@ -94,6 +94,7 @@
       <section id="plan-compare-pane" class="plan-compare-pane hidden">
         <div id="plan-compare-stage" class="plan-compare-stage">
           <img id="plan-compare-img" alt="Uploadet skilteplan til sammenligning" draggable="false" />
+          <canvas id="plan-compare-hires" class="plan-compare-hires hidden" aria-hidden="true"></canvas>
         </div>
         <div class="plan-compare-footer">
           <span>📄 Uploadet skilteplan (50 %)</span>
@@ -337,6 +338,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229o"></script>
+    <script type="module" src="app.js?v=20261229p"></script>
   </body>
 </html>
