@@ -3185,10 +3185,86 @@ function traceBranchOnOsmWays(startNode, roadName, dirVec, endHintPt, targetMete
   return slicePolyByDistance(winner.ray, d0, d1, refLat);
 }
 
+function parseNodeId(val) {
+  if (val == null || val === '') return null;
+  const n = Number(String(val).replace(/^#/, '').trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function projectPairOntoOsmWay(pA, pB, ways, preferredRoadName = '') {
+  if (!pA || !pB || !Array.isArray(ways) || !ways.length) return null;
+  const directDist = distMeters(pA, pB);
+  if (directDist < 4 || directDist > 1200) return null;
+  const prefNorms = String(preferredRoadName || '')
+    .split(/[/+,&]|\bog\b/i)
+    .map(normStreetName)
+    .filter((s) => s.length >= 3);
+  const matchesPref = (wNorm) =>
+    Boolean(wNorm && prefNorms.length && prefNorms.some((p) => wNorm === p || wNorm.includes(p) || p.includes(wNorm)));
+
+  let best = null;
+  let bestScore = Infinity;
+  for (const w of ways) {
+    const geom = w.geometry || [];
+    if (geom.length < 2) continue;
+    const hw = w.tags?.highway || '';
+    const isService = hw === 'service';
+    const wPts = geom.map((g) => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]);
+    const projA = distanceAlongPolyToPoint(wPts, [pA.lat, pA.lon], pA.lat);
+    const projB = distanceAlongPolyToPoint(wPts, [pB.lat, pB.lon], pA.lat);
+    if (projA.perpDist > 28 || projB.perpDist > 28) continue;
+    const span = Math.abs(projB.distAlong - projA.distAlong);
+    if (span < 4 || span > Math.max(directDist * 1.65, directDist + 60)) continue;
+    const wNorm = normStreetName(w.tags?.name || '');
+    const isPref = matchesPref(wNorm);
+    const score = projA.perpDist + projB.perpDist + (isService ? 35 : 0) - (isPref ? 16 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      const d0 = Math.min(projA.distAlong, projB.distAlong);
+      const d1 = Math.max(projA.distAlong, projB.distAlong);
+      const sliced = slicePolyByDistance(wPts, d0, d1, pA.lat);
+      best = projA.distAlong <= projB.distAlong ? sliced : [...sliced].reverse();
+    }
+  }
+  return best && best.length >= 2 ? best : null;
+}
+
+function buildCenteredNodeClosure(node, ways, preferredRoadName = '', halfLenM = 14) {
+  if (!node || !Array.isArray(ways) || !ways.length) return null;
+  const prefNorms = String(preferredRoadName || '')
+    .split(/[/+,&]|\bog\b/i)
+    .map(normStreetName)
+    .filter((s) => s.length >= 3);
+  const matchesPref = (wNorm) =>
+    Boolean(wNorm && prefNorms.length && prefNorms.some((p) => wNorm === p || wNorm.includes(p) || p.includes(wNorm)));
+
+  let best = null;
+  let bestScore = Infinity;
+  for (const w of ways) {
+    const geom = w.geometry || [];
+    if (geom.length < 2) continue;
+    const isService = (w.tags?.highway || '') === 'service';
+    const wPts = geom.map((g) => [Number(g.lat.toFixed(6)), Number(g.lon.toFixed(6))]);
+    const proj = distanceAlongPolyToPoint(wPts, [node.lat, node.lon], node.lat);
+    if (proj.perpDist > 22) continue;
+    const total = polyLengthM(wPts, node.lat);
+    if (total < 10) continue;
+    const wNorm = normStreetName(w.tags?.name || '');
+    const score = proj.perpDist + (isService ? 35 : 0) - (matchesPref(wNorm) ? 18 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      const d0 = Math.max(0, proj.distAlong - halfLenM);
+      const d1 = Math.min(total, proj.distAlong + halfLenM);
+      if (d1 - d0 >= 6) best = slicePolyByDistance(wPts, d0, d1, node.lat);
+    }
+  }
+  return best && best.length >= 2 ? best : null;
+}
+
 function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
   if (!pA || !pB || !Array.isArray(ways) || !ways.length) return null;
   const directDist = distMeters(pA, pB);
-  if (directDist < 6 || directDist > 4500) return null;
+  if (directDist < 4 || directDist > 4500) return null;
 
   const prefNorms = String(preferredRoadName || '')
     .split(/[/+,&]|\bog\b/i)
@@ -3263,7 +3339,11 @@ function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
 
   const startNid = pickNode(pA);
   const endNid = pickNode(pB);
-  if (startNid == null || endNid == null || startNid === endNid) return null;
+  if (startNid == null || endNid == null || startNid === endNid) {
+    // Both points fall near the same OSM node (e.g. short 15-35 m closure across a T-junction on a straight road):
+    // project directly onto the underlying OSM way polyline instead of failing!
+    return projectPairOntoOsmWay(pA, pB, ways, preferredRoadName);
+  }
 
   // Dijkstra on small local road graph (< ~1500 nodes)
   const dist = new Map([[startNid, 0]]);
@@ -3422,13 +3502,17 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
   for (const pair of rawPts) {
     const x = Number(Array.isArray(pair) ? pair[0] : pair?.x);
     const y = Number(Array.isArray(pair) ? pair[1] : pair?.y);
-    if (Number.isFinite(x) && Number.isFinite(y) && x >= 5 && x <= 995 && y >= 5 && y <= 995) {
-      latLngPts.push(gridXYToLatLon(x, y, osmGrid.meta));
+    if (Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 1000 && y >= 0 && y <= 1000) {
+      const cx = Math.max(2, Math.min(998, x));
+      const cy = Math.max(2, Math.min(998, y));
+      latLngPts.push(gridXYToLatLon(cx, cy, osmGrid.meta));
     }
   }
 
-  let startNode = seg?.startNode != null ? byId.get(Number(seg.startNode)) : null;
-  let endNode = seg?.endNode != null ? byId.get(Number(seg.endNode)) : null;
+  const startId = parseNodeId(seg?.startNode);
+  const endId = parseNodeId(seg?.endNode);
+  let startNode = startId != null ? byId.get(startId) : null;
+  let endNode = endId != null ? byId.get(endId) : null;
 
   // Deterministic side-street junction correction:
   // If startNode and endNode do not share a street name (e.g. side street connected to a distant roundabout on the main street),
@@ -3466,6 +3550,16 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
         }
       }
     }
+  }
+
+  // Case A0: Same-junction / tight intersection closure (e.g. 3 O45 barriers surrounding one T-junction)
+  if (startNode && endNode && startNode.id === endNode.id) {
+    if (latLngPts.length >= 2 && distMeters(latLngPts[0], latLngPts[latLngPts.length - 1]) >= 5) {
+      const snappedTight = await snapPass2Segment(latLngPts, ways, segRoadHint);
+      if (snappedTight && snappedTight.length >= 2) return snappedTight;
+    }
+    const centered = buildCenteredNodeClosure(startNode, ways, segRoadHint, 15);
+    if (centered && centered.length >= 2) return centered;
   }
 
   // Case A: Main segment anchored between two numbered junctions (e.g. #2 Enghavevej -> #11 Møllegade)
@@ -3537,13 +3631,13 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
     const pFirst = latLngPts[0];
     const pLast = latLngPts[latLngPts.length - 1];
     const midPt = distMeters(pFirst, anchorNode) >= distMeters(pLast, anchorNode) ? pFirst : pLast;
-    if (distMeters(midPt, anchorNode) >= 18) {
+    if (distMeters(midPt, anchorNode) >= 8) {
       const routePts = await routeClosurePair(midPt, anchorNode, ways, segRoadHint);
       if (routePts.length >= 2) {
         const refLat = routePts[0][0];
         const totalLen = polyLengthM(routePts, refLat);
         const endTrim = anchorOpen && totalLen > 32 ? openInsetForNode(anchorNode) : 0;
-        if (totalLen - endTrim >= 10) {
+        if (totalLen - endTrim >= 5) {
           return slicePolyByDistance(routePts, 0, totalLen - endTrim, refLat);
         }
       }
@@ -3658,7 +3752,7 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
   const pStart = latLngPts[0];
   const pEnd = latLngPts[latLngPts.length - 1];
   const directDist = distMeters(pStart, pEnd);
-  if (directDist < 8 || directDist > 4500) return null;
+  if (directDist < 5 || directDist > 4500) return null;
 
   // Always start with clean 2-point routing (undirected OSM graph first, then bidirectional OSRM)
   // so noisy AI intermediate points never pull the closure into parking lots or parallel backstreet detours.
@@ -3883,9 +3977,9 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   const segList = ground.closedSegments.slice(0, 10);
   const nodeRefCounts = new Map();
   for (const seg of segList) {
-    for (const id of [seg?.startNode, seg?.endNode]) {
-      if (id != null && Number.isFinite(Number(id))) {
-        const num = Number(id);
+    for (const rawId of [seg?.startNode, seg?.endNode]) {
+      const num = parseNodeId(rawId);
+      if (num != null) {
         nodeRefCounts.set(num, (nodeRefCounts.get(num) || 0) + 1);
       }
     }
@@ -3897,14 +3991,67 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
     const snapped = await buildPreciseSegmentFromGround(seg, osmGrid, ground.o45Markers, sharedNodeIds);
     if (snapped && snapped.length >= 2) {
       const segLen = polyLengthM(snapped, snapped[0][0]);
-      if (segLen >= 8 && segLen <= 4500) {
+      if (segLen >= 5 && segLen <= 4500) {
         validSegments.push({ pts: snapped, len: segLen, road: String(seg.road || seg.roadName || '').trim() });
       }
     }
   }
 
+  // Fallback: if closedSegments couldn't snap (e.g. tight T-junction closure around one node),
+  // build road-snapped segments directly from the verified o45Markers on the OSM grid.
+  const markerPts = (Array.isArray(ground.o45Markers) ? ground.o45Markers : [])
+    .map((m) => {
+      const x = Number(m?.x);
+      const y = Number(m?.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) return null;
+      return {
+        ...gridXYToLatLon(Math.max(2, Math.min(998, x)), Math.max(2, Math.min(998, y)), osmGrid.meta),
+        label: String(m?.label || '').trim(),
+      };
+    })
+    .filter(Boolean);
+
+  if (!validSegments.length && markerPts.length >= 2) {
+    if (markerPts.length === 2) {
+      const snapped = await snapPass2Segment(markerPts, osmGrid.ways, info?.closedStreet || '');
+      if (snapped && snapped.length >= 2) {
+        const len = polyLengthM(snapped, snapped[0][0]);
+        if (len >= 5 && len <= 4500) {
+          validSegments.push({ pts: snapped, len, road: info?.closedStreet || '' });
+        }
+      }
+    } else {
+      // Cluster of 3+ O45 barriers (e.g. around a closed T-junction): connect each barrier to the nearest junction/center
+      const meanLat = markerPts.reduce((s, p) => s + p.lat, 0) / markerPts.length;
+      const meanLon = markerPts.reduce((s, p) => s + p.lon, 0) / markerPts.length;
+      const centroid = { lat: meanLat, lon: meanLon };
+      const nearestJunc = (osmGrid.junctions || [])
+        .map((j) => ({ j, d: distMeters(centroid, j) }))
+        .sort((a, b) => a.d - b.d)[0];
+      const hub = nearestJunc && nearestJunc.d <= 45 ? nearestJunc.j : centroid;
+      for (const mp of markerPts) {
+        const dHub = distMeters(mp, hub);
+        if (dHub < 4 || dHub > 250) continue;
+        const snapped = await snapPass2Segment([mp, hub], osmGrid.ways, mp.label || info?.closedStreet || '');
+        if (snapped && snapped.length >= 2) {
+          const len = polyLengthM(snapped, snapped[0][0]);
+          if (len >= 4 && len <= 400) {
+            validSegments.push({ pts: snapped, len, road: mp.label || info?.closedStreet || '' });
+          }
+        }
+      }
+    }
+  }
+
   if (!validSegments.length) {
-    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet', model: usedModel, fellBack, usedFallbackKey, usages: pass2Usages };
+    return {
+      ok: false,
+      reason: `kunne ikke snappe segmenter til vejnettet (0/${segList.length} segmenter, ${markerPts.length} O45-punkter)`,
+      model: usedModel,
+      fellBack,
+      usedFallbackKey,
+      usages: pass2Usages,
+    };
   }
   validSegments = healClosureSegments(validSegments, osmGrid.ways);
   validSegments.sort((a, b) => b.len - a.len);
