@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="da">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var m = document.querySelector('meta[name="color-scheme"]');
+        if (m) m.content = localStorage.getItem('vejarb_color_scheme') || 'light dark';
+      } catch (e) {}
+    </script>
+    <title>Vejarbejde &amp; Busruter — Tjek skilteplan mod Rejseplanen</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5b700'/%3E%3Cpath d='M20.5 6.5 L25.5 11.5' stroke='%23161d27' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M23 9 L14.2 17.8' stroke='%23161d27' stroke-width='2.6' stroke-linecap='round'/%3E%3Cpath d='M11.6 15.2 L16.8 20.4 L12.3 24.9 C10.4 26.2 7.6 25.5 7.1 24.9 C6.5 24.4 5.8 21.6 7.1 19.7 Z' fill='%23161d27'/%3E%3Cpath d='M17 25.5 C18.8 21.5 23.6 21.5 25.6 25.5 Z' fill='%23161d27'/%3E%3C/svg%3E"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <link rel="stylesheet" href="styles.css?v=20261228v" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="34" height="34" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" style="display:block">
+              <rect width="32" height="32" rx="8" fill="#f5b700"/>
+              <path d="M20.5 6.5 L25.5 11.5" stroke="#161d27" stroke-width="2.6" stroke-linecap="round"/>
+              <path d="M23 9 L14.2 17.8" stroke="#161d27" stroke-width="2.6" stroke-linecap="round"/>
+              <path d="M11.6 15.2 L16.8 20.4 L12.3 24.9 C10.4 26.2 7.6 25.5 7.1 24.9 C6.5 24.4 5.8 21.6 7.1 19.7 Z" fill="#161d27"/>
+              <path d="M17 25.5 C18.8 21.5 23.6 21.5 25.6 25.5 Z" fill="#161d27"/>
+            </svg>
+          </span>
+          <div>
+            <h1>Vejarbejde &amp; Busruter</h1>
+            <p class="subtitle">Træk en skilteplan (PDF eller billede) ind og tjek påvirkning af busruter via Rejseplanen</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button
+            id="btn-theme-toggle"
+            class="btn btn-theme"
+            type="button"
+            aria-label="Skift mellem lyst og mørkt tema"
+          >
+            <span class="theme-opt theme-opt-to-dark">🌙 Mørk</span>
+            <span class="theme-opt theme-opt-to-light">☀️ Lys</span>
+          </button>
+          <button id="btn-settings" class="btn btn-ghost" type="button">⚙️ Indstillinger</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel-left">
+        <!-- Step 1: Upload -->
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">1</span>
+            <h2>Upload skilteplan (PDF eller billede)</h2>
+          </div>
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Træk PDF eller billede hertil">
+            <input id="file-input" type="file" accept="application/pdf,image/*" hidden />
+            <div id="dropzone-empty" class="dropzone-empty">
+              <div class="drop-icon">📄</div>
+              <p><strong>Træk PDF eller billede hertil</strong></p>
+              <p class="muted">eller klik for at vælge fil, eller tryk <strong>Ctrl+V</strong> for at indsætte billede</p>
+            </div>
+            <div id="dropzone-preview" class="dropzone-preview hidden">
+              <img id="plan-preview-img" alt="Forhåndsvisning af skilteplan" />
+              <div class="preview-meta">
+                <span id="plan-filename" class="filename"></span>
+                <div class="preview-actions">
+                  <button id="btn-open-crop" class="btn btn-small btn-secondary" type="button">🔍 Zoom-udsnit</button>
+                  <button id="btn-clear-file" class="btn btn-small btn-ghost" type="button">Fjern</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="crop-preview-box" class="crop-preview-box hidden">
+            <img id="crop-preview-img" alt="Nærbillede af arbejdsområde" />
+            <div class="crop-preview-info">
+              <strong>🔍 Valgt nærbillede til AI</strong>
+              <span class="muted">Sendes i høj opløsning sammen med hele planen</span>
+              <div class="crop-preview-btns">
+                <button id="btn-edit-crop" class="btn btn-small btn-secondary" type="button">Ret udsnit</button>
+                <button id="btn-clear-crop" class="btn btn-small btn-ghost" type="button">Fjern udsnit</button>
+              </div>
+            </div>
+          </div>
+          <div class="form-row extra-info-row">
+            <label for="extra-info-input">Yderligere info (valgfri)</label>
+            <textarea
+              id="extra-info-input"
+              rows="2"
+              placeholder="Fx spærret mellem nr. 10 og 24, tidsrum, omkørselsvej eller andre noter..."
+            ></textarea>
+          </div>
+          <div id="ai-action-row" class="ai-action-row hidden">
+            <button id="btn-run-ai" class="btn btn-gemini btn-full" type="button">
+              ✨ Analysér skilteplan med Gemini
+            </button>
+          </div>
+          <div id="ai-box" class="ai-box hidden"></div>
+
+          <details class="copilot-bridge">
+            <summary>💼 Brug M365 Copilot (uden API-nøgle)</summary>
+            <div class="copilot-bridge-body">
+              <p class="muted">
+                Upload skilteplanen i <strong>M365 Copilot</strong>, kopiér prompten herunder, og indsæt Copilots svar:
+              </p>
+              <div class="copilot-actions">
+                <button id="btn-copy-copilot-prompt" class="btn btn-small btn-secondary" type="button">
+                  📋 Kopiér prompt til M365 Copilot
+                </button>
+              </div>
+              <textarea
+                id="copilot-paste-input"
+                rows="3"
+                placeholder='Indsæt svaret fra M365 Copilot her (JSON eller tekst med koordinater)...'
+              ></textarea>
+              <button id="btn-apply-copilot" class="btn btn-small btn-primary" type="button">
+                Indlæs Copilot-svar
+              </button>
+            </div>
+          </details>
+        </div>
+
+        <!-- Step 2: Drawing & check -->
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">2</span>
+            <h2>Spærret strækning &amp; rutetjek</h2>
+          </div>
+
+          <div class="draw-toolbar">
+            <button id="btn-draw-closure" class="btn btn-outline" type="button">
+              🔴 Tegn spærret strækning på kort
+            </button>
+            <button id="btn-draw-detour" class="btn btn-outline" type="button">
+              🟡 Tegn omkørsel (valgfri)
+            </button>
+            <button id="btn-clear-draw" class="btn btn-small btn-ghost" type="button">Nulstil linjer</button>
+          </div>
+          <p id="draw-hint" class="hint muted">
+            Tip: Træk i de røde prikker på kortet for at justere spærringen, eller tegn manuelt (dobbeltklik for at afslutte).
+          </p>
+
+          <button id="btn-check" class="btn btn-primary btn-full" type="button">
+            🔍 Tjek busruter mod Rejseplanen
+          </button>
+          <div id="status-msg" class="status-msg hidden"></div>
+        </div>
+
+        <!-- Step 3: Results -->
+        <div id="results-card" class="card hidden">
+          <div class="card-header between">
+            <div class="row-gap">
+              <span class="step-badge">3</span>
+              <h2>Resultat af rutetjek</h2>
+            </div>
+            <button id="btn-copy-report" class="btn btn-small btn-secondary" type="button">📋 Kopiér rapport</button>
+          </div>
+          <div id="results-summary" class="results-summary"></div>
+          <div id="results-list" class="results-list"></div>
+        </div>
+      </section>
+
+      <section class="panel-right">
+        <div id="map" class="map-container"></div>
+        <div class="map-legend">
+          <span><i class="dot closure-stripe"></i> Spærret strækning</span>
+          <span><i class="dot purple"></i> Direkte berørt rute</span>
+          <span><i class="dot yellow"></i> Omkørsel / indirekte</span>
+          <span><i class="dot green"></i> Ikke berørt</span>
+          <span><i class="dot blue"></i> Busstoppested</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- Settings Modal -->
+    <dialog id="settings-dialog" class="modal">
+      <form method="dialog" class="modal-card">
+        <h3>Indstillinger</h3>
+        <p class="muted">
+          Hvis du indtaster en gratis <strong>Gemini API-nøgle</strong>, kan appen automatisk aflæse koordinater, vejnavne og afspærring direkte fra uploadede billeder og PDF-skilteplaner. Nøglen gemmes kun lokalt i din browser.
+        </p>
+        <div class="form-row">
+          <label for="gemini-key-input">Gemini API-nøgle (valgfri)</label>
+          <input id="gemini-key-input" type="password" placeholder="AIza..." />
+        </div>
+        <div class="modal-actions">
+          <button id="btn-save-settings" class="btn btn-primary" type="button">Gem</button>
+          <button class="btn btn-ghost" value="cancel">Luk</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Crop / Zoom Modal -->
+    <dialog id="crop-dialog" class="modal modal-wide">
+      <div class="modal-card">
+        <h3>🔍 Marker arbejdsområdet (zoom-udsnit)</h3>
+        <p class="muted">
+          Klik og træk en rød firkant rundt om O45-skiltene, pilene og den spærrede vej. Udsnittet gengives i høj opløsning til AI'en.
+        </p>
+        <div class="crop-stage-outer">
+          <div id="crop-stage" class="crop-stage">
+            <img id="crop-stage-img" alt="Skilteplan til markering" draggable="false" />
+            <div id="crop-rect" class="crop-rect hidden"></div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-apply-crop" class="btn btn-primary" type="button" disabled>Brug udsnit</button>
+          <button id="btn-cancel-crop" class="btn btn-ghost" type="button">Annuller</button>
+        </div>
+      </div>
+    </dialog>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+    <script type="module" src="app.js?v=20261228z6"></script>
+  </body>
+</html>
