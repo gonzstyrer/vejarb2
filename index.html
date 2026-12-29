@@ -244,11 +244,19 @@
       <form method="dialog" class="modal-card">
         <h3>Indstillinger</h3>
         <p class="muted">
-          Hvis du indtaster en gratis <strong>Gemini API-nøgle</strong>, kan appen automatisk aflæse koordinater, vejnavne og afspærring direkte fra uploadede billeder og PDF-skilteplaner. Nøglen gemmes kun lokalt i din browser.
+          Indtast din <strong>Gemini API-nøgle</strong>, så appen automatisk kan aflæse vejnavne, O45-skilte og spærringer direkte fra uploadede PDF- og billed-skilteplaner. Nøglen gemmes kun lokalt i din browser.
         </p>
         <div class="form-row">
           <label for="gemini-key-input">Gemini API-nøgle (valgfri)</label>
           <input id="gemini-key-input" type="password" placeholder="AIza..." />
+        </div>
+        <div class="form-row">
+          <label for="ai-mode-select">AI-præcision (Gemini-model)</label>
+          <select id="ai-mode-select">
+            <option value="pro">Høj præcision — Pro på begge trin (anbefalet ved billing)</option>
+            <option value="balanced">Balanceret — Flash trin 1 + Pro kortmatch</option>
+            <option value="flash">Hurtig — Flash på begge trin</option>
+          </select>
         </div>
         <div class="modal-actions">
           <button id="btn-save-settings" class="btn btn-primary" type="button">Gem</button>
@@ -278,6 +286,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229d"></script>
+    <script type="module" src="app.js?v=20261229e"></script>
   </body>
 </html>

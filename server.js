@@ -84,10 +84,11 @@ function readJsonBody(req, limitBytes = 15 * 1024 * 1024) {
   });
 }
 
-async function analyzePlanWithGemini({ imageBase64, mimeType, cropBase64, cropMime, extractedText, apiKey }) {
+async function analyzePlanWithGemini({ imageBase64, mimeType, cropBase64, cropMime, extractedText, modelTier = 'pro', apiKey }) {
   const key = (apiKey || process.env.GEMINI_API_KEY || '').trim();
   if (!key) throw new Error('Ingen Gemini API-nøgle angivet.');
 
+  const tier = modelTier === 'flash' ? 'flash' : 'pro';
   const prompt = buildAnalyzePlanPrompt({
     hasCrop: Boolean(cropBase64),
     extractedText: extractedText || '',
@@ -99,7 +100,7 @@ async function analyzePlanWithGemini({ imageBase64, mimeType, cropBase64, cropMi
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
-  return callGeminiGenerate({ apiKey: key, parts, timeoutMs: 30_000, maxModels: 6 });
+  return callGeminiGenerate({ apiKey: key, parts, tier, maxModels: 6 });
 }
 
 export function createVejarbServer() {
@@ -157,7 +158,8 @@ export function createVejarbServer() {
           parts.push({ inline_data: { mime_type: body.cropMime || 'image/jpeg', data: body.cropBase64 } });
         }
         parts.push({ inline_data: { mime_type: body.osmMime || 'image/jpeg', data: body.osmBase64 } });
-        const result = await callGeminiGenerate({ apiKey: key, parts, timeoutMs: 30_000, maxModels: 4 });
+        const tier = body.modelTier === 'flash' ? 'flash' : 'pro';
+        const result = await callGeminiGenerate({ apiKey: key, parts, tier, maxModels: 5 });
         return sendJson(res, 200, result);
       } catch (err) {
         return sendJson(res, 500, { error: err.message });

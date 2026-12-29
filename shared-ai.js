@@ -144,56 +144,86 @@ Svar KUN med ren JSON:
 }`;
 }
 
-let cachedFlashModels = null;
+let cachedAllModels = null;
 
-export async function listGeminiFlashModels(apiKey) {
-  if (cachedFlashModels) return cachedFlashModels;
-  const fallback = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
-  try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
-    if (!resp.ok) return fallback;
-    const data = await resp.json();
-    const candidates = (data.models || [])
-      .filter(
-        (m) =>
-          Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.includes('generateContent') &&
-          /gemini/i.test(m.name) &&
-          /flash/i.test(m.name) &&
-          !/image|tts|audio|live|thinking|omni/i.test(m.name)
-      )
-      .map((m) => m.name.replace(/^models\//, ''));
-    candidates.sort((a, b) => {
+function parseGeminiVersion(name) {
+  const m = String(name || '').match(/gemini-(\d+(?:\.\d+)?)/i);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+export async function listGeminiModels(apiKey, tier = 'pro') {
+  const proFallback = ['gemini-2.5-pro', 'gemini-pro-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  const flashFallback = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+  const fallback = tier === 'flash' ? flashFallback : proFallback;
+
+  if (!cachedAllModels) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        cachedAllModels = (data.models || [])
+          .filter(
+            (m) =>
+              Array.isArray(m.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent') &&
+              /gemini/i.test(m.name) &&
+              !/image|tts|audio|live|omni|embedding|aqa|robotics|computer-use|vision/i.test(m.name)
+          )
+          .map((m) => m.name.replace(/^models\//, ''));
+      }
+    } catch {}
+  }
+
+  const all = Array.isArray(cachedAllModels) && cachedAllModels.length ? cachedAllModels : [];
+  const sortModels = (list) =>
+    [...list].sort((a, b) => {
+      const vDiff = parseGeminiVersion(b) - parseGeminiVersion(a);
+      if (vDiff !== 0) return vDiff;
       const rank = (s) => (/lite/i.test(s) ? 3 : /preview|exp/i.test(s) ? 2 : /latest/i.test(s) ? 1 : 0);
       const rDiff = rank(a) - rank(b);
       return rDiff !== 0 ? rDiff : b.localeCompare(a);
     });
-    cachedFlashModels = [...new Set([...candidates, ...fallback])];
-    return cachedFlashModels;
-  } catch {
-    return fallback;
+
+  const proList = sortModels(all.filter((n) => /\bpro\b|-pro/i.test(n) && !/flash/i.test(n)));
+  const flashList = sortModels(all.filter((n) => /flash/i.test(n) && !/thinking/i.test(n)));
+
+  if (tier === 'flash') {
+    return [...new Set([...flashList, ...flashFallback])];
   }
+  return [...new Set([...proList, ...proFallback, ...flashList])];
 }
 
-export async function callGeminiGenerate({ apiKey, parts, onProgress, timeoutMs = 28000, maxModels = 6 }) {
+export async function listGeminiFlashModels(apiKey) {
+  return listGeminiModels(apiKey, 'flash');
+}
+
+export async function callGeminiGenerate({
+  apiKey,
+  parts,
+  tier = 'pro',
+  onProgress,
+  timeoutMs,
+  maxModels = 6,
+}) {
   const key = String(apiKey || '').trim();
   if (!key) {
     throw new Error('Ingen Gemini API-nøgle angivet.');
   }
+  const effectiveTimeout = timeoutMs || (tier === 'pro' ? 50000 : 28000);
   const bodyStr = JSON.stringify({
     contents: [{ parts }],
-    generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+    generationConfig: { responseMimeType: 'application/json', temperature: 0 },
   });
 
-  const models = await listGeminiFlashModels(key);
-  let lastError = 'Ingen tilgængelig Gemini Flash-model fundet.';
+  const models = await listGeminiModels(key, tier);
+  let lastError = 'Ingen tilgængelig Gemini-model fundet.';
   for (const model of models.slice(0, maxModels)) {
     if (onProgress) onProgress(model);
     let resp;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
     try {
       resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
@@ -205,7 +235,10 @@ export async function callGeminiGenerate({ apiKey, parts, onProgress, timeoutMs 
         }
       );
     } catch (err) {
-      lastError = err.name === 'AbortError' ? `Timeout efter ${Math.round(timeoutMs / 1000)}s (${model})` : err.message;
+      lastError =
+        err.name === 'AbortError'
+          ? `Timeout efter ${Math.round(effectiveTimeout / 1000)}s (${model})`
+          : err.message;
       continue;
     } finally {
       clearTimeout(timer);
@@ -213,7 +246,12 @@ export async function callGeminiGenerate({ apiKey, parts, onProgress, timeoutMs 
     if (resp.ok) {
       const data = await resp.json();
       const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      return JSON.parse(rawText);
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed._model = model;
+        parsed._fellBack = tier === 'pro' && !/\bpro\b|-pro/i.test(model);
+      }
+      return parsed;
     }
     let detail = `HTTP ${resp.status} (${model})`;
     try {

@@ -6,7 +6,7 @@ import {
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
-} from './shared-ai.js?v=20261229a';
+} from './shared-ai.js?v=20261229e';
 import {
   toMetersXY,
   polyLengthM,
@@ -15,10 +15,19 @@ import {
 } from './shared-routes.js?v=20261229a';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
+const AI_MODE_STORAGE = 'vejarb_ai_mode';
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
+
+function getAiMode() {
+  try {
+    const v = localStorage.getItem(AI_MODE_STORAGE);
+    if (v === 'pro' || v === 'balanced' || v === 'flash') return v;
+  } catch {}
+  return 'pro';
+}
 
 const state = {
   lat: 56.691532,
@@ -1961,6 +1970,9 @@ async function runAiAnalysis(localKey) {
   try {
     const effCropBase64 = state.cropBase64 || state.autoCropBase64;
     const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
+    const aiMode = getAiMode();
+    const pass1Tier = aiMode === 'pro' ? 'pro' : 'flash';
+    const pass2Tier = aiMode === 'flash' ? 'flash' : 'pro';
     let info;
     if (state.hasServerApi) {
       const resp = await fetch('/api/analyze-plan', {
@@ -1975,6 +1987,7 @@ async function runAiAnalysis(localKey) {
           cropBase64: effCropBase64,
           cropMime: effCropMime,
           extractedText: combinedText,
+          modelTier: pass1Tier,
         }),
       });
       if (!resp.ok) throw new Error((await resp.json()).error || 'AI-fejl');
@@ -1989,12 +2002,17 @@ async function runAiAnalysis(localKey) {
           aiBox.textContent = `🤖 Analyserer skilteplan med ${model}${effCropBase64 ? ' (inkl. nærbillede)' : ''}...`;
         },
         effCropBase64,
-        effCropMime
+        effCropMime,
+        pass1Tier
       );
     }
 
     state.aiInfo = info;
     state.groundWarning = '';
+    const warnings = [];
+    if (info?._fellBack && info?._model) {
+      warnings.push(`Pro-model utilgængelig i trin 1 — brugte ${info._model}`);
+    }
     let locatedVia = await locateFromAiInfo(info);
     let groundOk = false;
 
@@ -2002,23 +2020,33 @@ async function runAiAnalysis(localKey) {
     if (locatedVia && (localKey || state.hasServerGeminiKey)) {
       try {
         aiBox.textContent = '🗺️ Finjusterer spærring mod OpenStreetMap-kort...';
-        const groundRes = await refineClosureWithOsmVisualGround(localKey, info, (msg) => {
-          aiBox.textContent = msg;
-        });
+        const groundRes = await refineClosureWithOsmVisualGround(
+          localKey,
+          info,
+          (msg) => {
+            aiBox.textContent = msg;
+          },
+          pass2Tier
+        );
+        if (groundRes?.model) info._pass2Model = groundRes.model;
+        if (groundRes?.fellBack && groundRes?.model) {
+          warnings.push(`Pro-model utilgængelig i kortmatch — brugte ${groundRes.model}`);
+        }
         if (groundRes?.ok && groundRes.label) {
           locatedVia = groundRes.label;
           groundOk = true;
         } else if (groundRes?.reason) {
-          state.groundWarning = `OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`;
+          warnings.push(`OSM-kortfinjustering sprunget over (${groundRes.reason}) — viser grovere trin 1-placering`);
         }
       } catch (groundErr) {
-        state.groundWarning = `OSM-kortfinjustering fejlede (${groundErr.message || 'ukendt fejl'}) — viser grovere trin 1-placering`;
+        warnings.push(`OSM-kortfinjustering fejlede (${groundErr.message || 'ukendt fejl'}) — viser grovere trin 1-placering`);
       }
     }
 
-    if (info?.confidence === 'low' && !state.groundWarning) {
-      state.groundWarning = 'AI er usikker på aflæsningen — kontrollér den røde strækning ekstra grundigt';
+    if (info?.confidence === 'low' && !warnings.length) {
+      warnings.push('AI er usikker på aflæsningen — kontrollér den røde strækning ekstra grundigt');
     }
+    state.groundWarning = warnings.join(' · ');
 
     state.closureSource = groundOk ? 'ai-osm' : 'ai-coarse';
     state.closureConfirmed = false;
@@ -2048,6 +2076,10 @@ function renderAiBox(info, labelPrefix, locatedVia = '', warningMsg = '') {
     Array.isArray(info.closureLocations) && info.closureLocations.length ? info.closureLocations.join(' | ') : '';
   const headline = info.address || info.closedStreet || info.title || 'Skilteplan';
   const locSummary = locatedVia ? `📍 ${locatedVia}` : '⚠️ Ikke fundet automatisk — tegn strækningen på kortet';
+  const modelParts = [];
+  if (info._model) modelParts.push(`${info._model} (trin 1)`);
+  if (info._pass2Model) modelParts.push(`${info._pass2Model} (kortmatch)`);
+  const modelText = modelParts.join(' · ');
   const rows = [
     info.title ? `<div><b>Plan:</b> ${escapeHtml(info.title)}</div>` : '',
     info.address ? `<div><b>Adresse:</b> ${escapeHtml(info.address)}</div>` : '',
@@ -2057,6 +2089,7 @@ function renderAiBox(info, labelPrefix, locatedVia = '', warningMsg = '') {
     info.detourDescription ? `<div><b>Omkørsel:</b> ${escapeHtml(info.detourDescription)}</div>` : '',
     info.blindVejInfo ? `<div><b>Blind vej:</b> ${escapeHtml(info.blindVejInfo)}</div>` : '',
     signsText ? `<div><b>Fundne skilte:</b> ${escapeHtml(signsText)}</div>` : '',
+    modelText ? `<div><b>AI-model:</b> ${escapeHtml(modelText)}</div>` : '',
     `<div><b>Kortpunkt:</b> ${escapeHtml(locSummary)}</div>`,
   ].filter(Boolean);
   const warningHtml = warningMsg
@@ -2131,7 +2164,16 @@ $('copilot-paste-input').addEventListener('paste', () => {
   setTimeout(() => applyCopilotText($('copilot-paste-input').value), 50);
 });
 
-async function callGeminiDirect(apiKey, imageBase64, mimeType, extractedText, onProgress, cropBase64 = null, cropMime = 'image/jpeg') {
+async function callGeminiDirect(
+  apiKey,
+  imageBase64,
+  mimeType,
+  extractedText,
+  onProgress,
+  cropBase64 = null,
+  cropMime = 'image/jpeg',
+  tier = 'pro'
+) {
   const prompt = buildAnalyzePlanPrompt({
     hasCrop: Boolean(cropBase64),
     extractedText: extractedText || '',
@@ -2143,7 +2185,7 @@ async function callGeminiDirect(apiKey, imageBase64, mimeType, extractedText, on
   if (cropBase64) {
     parts.push({ inline_data: { mime_type: cropMime || 'image/jpeg', data: cropBase64 } });
   }
-  return callGeminiGenerate({ apiKey, parts, onProgress, timeoutMs: 28000, maxModels: 6 });
+  return callGeminiGenerate({ apiKey, parts, tier, onProgress, maxModels: 6 });
 }
 
 // =========================================================================
@@ -2914,8 +2956,46 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
     }
   }
 
-  const startNode = seg?.startNode != null ? byId.get(Number(seg.startNode)) : null;
-  const endNode = seg?.endNode != null ? byId.get(Number(seg.endNode)) : null;
+  let startNode = seg?.startNode != null ? byId.get(Number(seg.startNode)) : null;
+  let endNode = seg?.endNode != null ? byId.get(Number(seg.endNode)) : null;
+
+  // Deterministic side-street junction correction:
+  // If startNode and endNode do not share a street name (e.g. side street connected to a distant roundabout on the main street),
+  // check if there is a direct junction sharing one street with startNode and one with endNode that gives a >= 20% shorter direct route.
+  if (startNode && endNode && startNode.id !== endNode.id && junctions.length && ways.length) {
+    const startNorms = new Set((startNode.names || []).map(normStreetName).filter(Boolean));
+    const endNorms = new Set((endNode.names || []).map(normStreetName).filter(Boolean));
+    const shareDirectly = [...startNorms].some((n) => endNorms.has(n));
+    if (!shareDirectly && startNorms.size && endNorms.size) {
+      const origDist = distMeters(startNode, endNode);
+      if (origDist >= 60 && origDist <= 280) {
+        const directCand = junctions
+          .filter((j) => {
+            if (j.id === startNode.id || j.id === endNode.id) return false;
+            const jNorms = (j.names || []).map(normStreetName).filter(Boolean);
+            const hitsStart = jNorms.some((n) => startNorms.has(n));
+            const hitsEnd = jNorms.some((n) => endNorms.has(n));
+            return hitsStart && hitsEnd;
+          })
+          .sort((a, b) => distMeters(startNode, a) - distMeters(startNode, b))[0];
+        if (directCand) {
+          const candDist = distMeters(startNode, directCand);
+          if (candDist >= 18 && candDist <= origDist * 0.8) {
+            const sharedSideRoad = (directCand.names || []).find((n) => startNorms.has(normStreetName(n))) || segRoadHint;
+            const candPath = routeBetweenPtsOnOsmWays(startNode, directCand, ways, sharedSideRoad);
+            const origPath = routeBetweenPtsOnOsmWays(startNode, endNode, ways, segRoadHint);
+            if (
+              candPath &&
+              candPath.length >= 2 &&
+              (!origPath || polyLengthM(candPath, startNode.lat) <= polyLengthM(origPath, startNode.lat) * 0.82)
+            ) {
+              endNode = directCand;
+            }
+          }
+        }
+      }
+    }
+  }
 
   // Case A: Main segment anchored between two numbered junctions (e.g. #2 Enghavevej -> #11 Møllegade)
   if (startNode && endNode && startNode.id !== endNode.id) {
@@ -3024,7 +3104,7 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
   return null;
 }
 
-async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
+async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 'pro') {
   const effCropBase64 = state.cropBase64 || state.autoCropBase64;
   const effCropMime = state.cropBase64 ? state.cropMime : state.autoCropMime;
   const prompt = buildVisualGroundPrompt({
@@ -3047,6 +3127,7 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
         osmBase64: osmGrid.base64,
         osmMime: osmGrid.mimeType,
         prompt,
+        modelTier: tier,
       }),
     });
     if (!resp.ok) {
@@ -3072,11 +3153,11 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress) {
   return callGeminiGenerate({
     apiKey,
     parts,
+    tier,
     onProgress: (model) => {
       if (onProgress) onProgress(`🗺️ Finjusterer spærring mod OpenStreetMap (${model})...`);
     },
-    timeoutMs: 28000,
-    maxModels: 4,
+    maxModels: 5,
   });
 }
 
@@ -3107,11 +3188,16 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
   if (directDist < 8 || directDist > 4500) return null;
 
   // Always start with clean 2-point routing (undirected OSM graph first, then bidirectional OSRM)
-  // so noisy AI intermediate points never pull the closure into parking lots or side-street detours.
+  // so noisy AI intermediate points never pull the closure into parking lots or parallel backstreet detours.
   const twoPt = await routeClosurePair(pStart, pEnd, ways, preferredRoadName);
   const twoPtLen = twoPt.length >= 2 ? polyLengthM(twoPt, pStart.lat) : Infinity;
   if (twoPt.length >= 2 && twoPtLen <= Math.max(directDist * 1.65, directDist + 90)) {
-    // Only split via a true corner waypoint if an intermediate point is > 60 m off the direct 2-point route
+    // If the direct 2-point route already closely follows the straight line between endpoints,
+    // keep it clean and never let an off-axis intermediate point drag it onto a parallel street.
+    if (twoPtLen <= Math.max(directDist * 1.28, directDist + 45)) {
+      return twoPt;
+    }
+    // Only split via a true corner waypoint if the 2-point route itself had to bend AND an intermediate point is > 75 m off
     if (latLngPts.length > 2) {
       let worstCorner = null;
       let worstPerp = 0;
@@ -3122,13 +3208,13 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
           worstCorner = latLngPts[i];
         }
       }
-      if (worstCorner && worstPerp > 60) {
+      if (worstCorner && worstPerp > 75) {
         const leg1 = await routeClosurePair(pStart, worstCorner, ways, preferredRoadName);
         const leg2 = await routeClosurePair(worstCorner, pEnd, ways, preferredRoadName);
         if (leg1.length >= 2 && leg2.length >= 2) {
           const combined = [...leg1, ...leg2.slice(1)];
           const combLen = polyLengthM(combined, pStart.lat);
-          if (combLen <= Math.max(directDist * 2.1, directDist + 160)) return combined;
+          if (combLen <= Math.max(directDist * 1.85, directDist + 130)) return combined;
         }
       }
     }
@@ -3255,7 +3341,7 @@ function healClosureSegments(validSegments, ways = []) {
   return segs;
 }
 
-async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
+async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier = 'pro') {
   const cfg = pickOsmGridConfig();
   if (!cfg) return { ok: false, reason: 'strækningen er over 3,6 km' };
 
@@ -3273,7 +3359,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
   let osmGrid = await buildOsmGridReference(centerLat, centerLon, cfg, preferredStreets);
   if (!osmGrid) return { ok: false, reason: 'kunne ikke hente OpenStreetMap-kortfliser' };
 
-  let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress);
+  let ground = await callGeminiVisualGround(localKey, osmGrid, info, onProgress, tier);
 
   // Only auto-widen from zoom 17 -> zoom 16 (~1.3 km x 1.3 km). Never degrade zoom 16 -> zoom 15
   // (at zoom 15, town-center badges become cluttered and free coordinates lose street-level precision).
@@ -3298,7 +3384,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
     if (onProgress) onProgress('🗺️ Udvider OpenStreetMap-kortet for at få hele spærringen med...');
     const widerGrid = await buildOsmGridReference(retryLat, retryLon, widerCfg, preferredStreets);
     if (widerGrid) {
-      const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress);
+      const widerGround = await callGeminiVisualGround(localKey, widerGrid, info, onProgress, tier);
       if (widerGround && widerGround.mapMatches === true && Array.isArray(widerGround.closedSegments) && widerGround.closedSegments.length) {
         osmGrid = widerGrid;
         ground = widerGround;
@@ -3306,11 +3392,14 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
     }
   }
 
+  const usedModel = ground?._model || '';
+  const fellBack = Boolean(ground?._fellBack);
+
   if (!ground || ground.mapMatches !== true) {
-    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert' };
+    return { ok: false, reason: 'kortudsnittet matchede ikke skilteplanen sikkert', model: usedModel, fellBack };
   }
   if (!Array.isArray(ground.closedSegments) || !ground.closedSegments.length) {
-    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet' };
+    return { ok: false, reason: 'ingen spærrede strækninger genkendt på OSM-kortet', model: usedModel, fellBack };
   }
 
   // Detect internal/shared junction nodes referenced by 2+ closed segments so we never carve artificial 14 m gaps into them
@@ -3338,7 +3427,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
   }
 
   if (!validSegments.length) {
-    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet' };
+    return { ok: false, reason: 'kunne ikke snappe segmenter til vejnettet', model: usedModel, fellBack };
   }
   validSegments = healClosureSegments(validSegments, osmGrid.ways);
   validSegments.sort((a, b) => b.len - a.len);
@@ -3368,7 +3457,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress) {
     validSegments.length > 1
       ? `OSM-kortmatch (${validSegments.length} spærrede strækninger${markerCount ? `, ${markerCount} O45-skilte` : ''})`
       : `OSM-kortmatch (verificeret direkte på kort${markerCount ? `, ${markerCount} O45-skilte` : ''})`;
-  return { ok: true, label };
+  return { ok: true, label, model: usedModel, fellBack };
 }
 
 // Drag & drop events
@@ -3991,12 +4080,20 @@ window.addEventListener('storage', (e) => {
 // Settings modal
 $('btn-settings').addEventListener('click', () => {
   $('gemini-key-input').value = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  const modeSel = $('ai-mode-select');
+  if (modeSel) modeSel.value = getAiMode();
   $('settings-dialog').showModal();
 });
 $('btn-save-settings').addEventListener('click', () => {
   const val = $('gemini-key-input').value.trim();
   if (val) localStorage.setItem(GEMINI_KEY_STORAGE, val);
   else localStorage.removeItem(GEMINI_KEY_STORAGE);
+  const modeSel = $('ai-mode-select');
+  if (modeSel && ['pro', 'balanced', 'flash'].includes(modeSel.value)) {
+    try {
+      localStorage.setItem(AI_MODE_STORAGE, modeSel.value);
+    } catch {}
+  }
   if (state.imageBase64 && (val || state.hasServerGeminiKey)) {
     $('ai-action-row').classList.remove('hidden');
   } else {

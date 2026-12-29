@@ -99,6 +99,7 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
     'split-compare-bar',
     'plan-compare-pane',
     'btn-close-split',
+    'ai-mode-select',
     'btn-run-ai',
     'ai-box',
     'closure-confirm-box',
@@ -162,6 +163,9 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(p2.includes('#1: A & B (rundkørsel)'), 'VisualGround-prompt skal vise rundkørsel-badge');
   const pc = buildCopilotPrompt({ fileName: 'plan.pdf' });
   assert.ok(pc.includes('plan.pdf') && pc.includes(DANISH_SIGNS_GUIDE.slice(0, 40)));
+  const sharedSrc = fs.readFileSync(path.join(ROOT, 'shared-ai.js'), 'utf8');
+  assert.ok(sharedSrc.includes('temperature: 0'), 'shared-ai.js skal bruge temperature: 0');
+  assert.ok(sharedSrc.includes('gemini-2.5-pro'), 'shared-ai.js skal understøtte Pro-modeller');
 });
 
 console.log('\n=== 4. Geometri-enhedstests (shared-routes.js) ===');
