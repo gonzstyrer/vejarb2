@@ -27,7 +27,7 @@
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229c" />
+    <link rel="stylesheet" href="styles.css?v=20261229d" />
   </head>
   <body>
     <header class="topbar">
@@ -62,7 +62,40 @@
       </div>
     </header>
 
-    <main class="layout">
+    <main id="main-layout" class="layout">
+      <!-- Split 50/50 Compare Bar & Plan Viewer (shown when comparing uploaded plan side-by-side with map) -->
+      <section id="split-compare-bar" class="split-compare-bar hidden" aria-label="Side-om-side sammenligning">
+        <div class="split-compare-title">
+          <span class="split-badge">½ / ½</span>
+          <strong id="split-filename">Skilteplan</strong>
+          <span class="muted split-hint">Scroll for zoom · Træk for at panorere · Dobbeltklik for 2× zoom</span>
+        </div>
+        <div class="split-compare-actions">
+          <div class="zoom-group" role="group" aria-label="Zoom i skilteplan">
+            <button id="btn-plan-zoom-out" class="btn btn-small btn-secondary" type="button" title="Zoom ud">−</button>
+            <span id="plan-zoom-readout" class="zoom-readout">100%</span>
+            <button id="btn-plan-zoom-in" class="btn btn-small btn-secondary" type="button" title="Zoom ind">+</button>
+            <button id="btn-plan-zoom-reset" class="btn btn-small btn-secondary" type="button" title="Tilpas til rude">Tilpas</button>
+          </div>
+          <button id="btn-open-tab-split" class="btn btn-small btn-secondary" type="button" title="Åbn rå PDF eller billede i ny fane">
+            ↗ Ny fane
+          </button>
+          <button id="btn-close-split" class="btn btn-small btn-danger" type="button" title="Luk side-om-side (Esc)">
+            ✕ Luk sammenligning
+          </button>
+        </div>
+      </section>
+
+      <section id="plan-compare-pane" class="plan-compare-pane hidden">
+        <div id="plan-compare-stage" class="plan-compare-stage">
+          <img id="plan-compare-img" alt="Uploadet skilteplan til sammenligning" draggable="false" />
+        </div>
+        <div class="plan-compare-footer">
+          <span>📄 Uploadet skilteplan (50 %)</span>
+          <span class="muted">Scroll / træk for at inspicere skilte</span>
+        </div>
+      </section>
+
       <section class="panel-left">
         <!-- Step 1: Upload -->
         <div class="card">
@@ -78,15 +111,18 @@
               <p class="muted">eller klik for at vælge fil, eller tryk <strong>Ctrl+V</strong> for at indsætte billede</p>
             </div>
             <div id="dropzone-preview" class="dropzone-preview hidden">
-              <div id="preview-thumb-wrap" class="preview-thumb-wrap" title="Klik for at åbne skilteplanen i ny fane">
+              <div id="preview-thumb-wrap" class="preview-thumb-wrap" title="Klik for at sammenligne side-om-side (½ / ½) med kortet">
                 <img id="plan-preview-img" alt="Forhåndsvisning af skilteplan" />
-                <span class="preview-open-badge" aria-hidden="true">↗</span>
+                <span class="preview-open-badge" aria-hidden="true">⇔ ½/½</span>
               </div>
               <div class="preview-meta">
                 <span id="plan-filename" class="filename"></span>
                 <div class="preview-actions">
-                  <button id="btn-open-tab" class="btn btn-small btn-primary" type="button" title="Åbn original PDF eller billede i fuld opløsning i ny fane">
-                    ↗ Åbn i ny fane
+                  <button id="btn-split-compare" class="btn btn-small btn-primary" type="button" title="Vis skilteplan og kort side om side (50% / 50%)">
+                    ⇔ Side-om-side
+                  </button>
+                  <button id="btn-open-tab" class="btn btn-small btn-secondary" type="button" title="Åbn original PDF eller billede i ny fane">
+                    ↗
                   </button>
                   <button id="btn-open-crop" class="btn btn-small btn-secondary" type="button">🔍 Zoom-udsnit</button>
                   <button id="btn-clear-file" class="btn btn-small btn-ghost" type="button">Fjern</button>
@@ -242,6 +278,6 @@
     </dialog>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script type="module" src="app.js?v=20261229c"></script>
+    <script type="module" src="app.js?v=20261229d"></script>
   </body>
 </html>

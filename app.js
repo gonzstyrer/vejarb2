@@ -37,6 +37,7 @@ const state = {
   imageMime: null,
   previewDataUrl: null,
   fileObjectUrl: null,
+  isSplitCompare: false,
   pdfPage: null,
   cropBase64: null,
   cropMime: null,
@@ -1758,9 +1759,63 @@ function openUploadedInNewTab(e) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+// Split 50/50 side-by-side plan viewer with smooth zoom & pan
+let planZoom = 1;
+let planPanX = 0;
+let planPanY = 0;
+let planDragStart = null;
+
+function applyPlanCompareTransform() {
+  const img = $('plan-compare-img');
+  const readout = $('plan-zoom-readout');
+  if (img) {
+    img.style.transform = `translate(${planPanX.toFixed(1)}px, ${planPanY.toFixed(1)}px) scale(${planZoom.toFixed(3)})`;
+  }
+  if (readout) {
+    readout.textContent = `${Math.round(planZoom * 100)}%`;
+  }
+}
+
+function resetPlanCompareView() {
+  planZoom = 1;
+  planPanX = 0;
+  planPanY = 0;
+  applyPlanCompareTransform();
+}
+
+function setSplitCompare(active) {
+  const layout = $('main-layout');
+  const bar = $('split-compare-bar');
+  const pane = $('plan-compare-pane');
+  const img = $('plan-compare-img');
+  const fnEl = $('split-filename');
+  const btn = $('btn-split-compare');
+  if (!layout || !bar || !pane) return;
+
+  const shouldOpen = Boolean(active && state.previewDataUrl);
+  state.isSplitCompare = shouldOpen;
+  layout.classList.toggle('is-split', shouldOpen);
+  bar.classList.toggle('hidden', !shouldOpen);
+  pane.classList.toggle('hidden', !shouldOpen);
+  if (btn) {
+    btn.textContent = shouldOpen ? '✕ Luk ½ / ½' : '⇔ Side-om-side';
+  }
+
+  if (shouldOpen) {
+    if (img) img.src = state.previewDataUrl;
+    if (fnEl) fnEl.textContent = state.fileName || 'Uploadet skilteplan';
+    resetPlanCompareView();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  requestAnimationFrame(() => map.invalidateSize());
+  setTimeout(() => map.invalidateSize(), 180);
+}
+
 // Handle PDF or image upload
 async function handleFile(file) {
   if (!file) return;
+  setSplitCompare(false);
   setFileObjectUrl(file);
   $('plan-filename').textContent = file.name;
   $('plan-filename').title = file.name;
@@ -3323,7 +3378,82 @@ dropzone.addEventListener('click', (e) => {
   $('file-input').click();
 });
 $('btn-open-tab')?.addEventListener('click', openUploadedInNewTab);
-$('preview-thumb-wrap')?.addEventListener('click', openUploadedInNewTab);
+$('btn-open-tab-split')?.addEventListener('click', openUploadedInNewTab);
+$('btn-split-compare')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setSplitCompare(!state.isSplitCompare);
+});
+$('preview-thumb-wrap')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  setSplitCompare(!state.isSplitCompare);
+});
+$('btn-close-split')?.addEventListener('click', () => setSplitCompare(false));
+$('btn-plan-zoom-in')?.addEventListener('click', () => {
+  planZoom = Math.min(5, planZoom * 1.28);
+  applyPlanCompareTransform();
+});
+$('btn-plan-zoom-out')?.addEventListener('click', () => {
+  planZoom = Math.max(0.5, planZoom / 1.28);
+  applyPlanCompareTransform();
+});
+$('btn-plan-zoom-reset')?.addEventListener('click', resetPlanCompareView);
+
+const planStage = $('plan-compare-stage');
+if (planStage) {
+  planStage.addEventListener(
+    'wheel',
+    (e) => {
+      if (!state.isSplitCompare) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const prevZoom = planZoom;
+      planZoom = Math.max(0.5, Math.min(5, planZoom * factor));
+      const rect = planStage.getBoundingClientRect();
+      const cx = e.clientX - (rect.left + rect.width / 2);
+      const cy = e.clientY - (rect.top + rect.height / 2);
+      const ratio = planZoom / prevZoom;
+      planPanX = cx - (cx - planPanX) * ratio;
+      planPanY = cy - (cy - planPanY) * ratio;
+      applyPlanCompareTransform();
+    },
+    { passive: false }
+  );
+  planStage.addEventListener('pointerdown', (e) => {
+    planDragStart = { x: e.clientX - planPanX, y: e.clientY - planPanY };
+    planStage.classList.add('is-dragging');
+    planStage.setPointerCapture(e.pointerId);
+  });
+  planStage.addEventListener('pointermove', (e) => {
+    if (!planDragStart) return;
+    planPanX = e.clientX - planDragStart.x;
+    planPanY = e.clientY - planDragStart.y;
+    applyPlanCompareTransform();
+  });
+  planStage.addEventListener('pointerup', () => {
+    planDragStart = null;
+    planStage.classList.remove('is-dragging');
+  });
+  planStage.addEventListener('pointercancel', () => {
+    planDragStart = null;
+    planStage.classList.remove('is-dragging');
+  });
+  planStage.addEventListener('dblclick', () => {
+    if (Math.abs(planZoom - 1) < 0.15) {
+      planZoom = 2.2;
+    } else {
+      planZoom = 1;
+      planPanX = 0;
+      planPanY = 0;
+    }
+    applyPlanCompareTransform();
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.isSplitCompare && !$('crop-dialog')?.open && !$('settings-dialog')?.open) {
+    setSplitCompare(false);
+  }
+});
 window.addEventListener('beforeunload', () => setFileObjectUrl(null));
 $('file-input').addEventListener('change', (e) => handleFile(e.target.files[0]));
 dropzone.addEventListener('dragover', (e) => {
@@ -3376,6 +3506,7 @@ document.addEventListener('paste', (e) => {
 });
 $('btn-clear-file').addEventListener('click', (e) => {
   e.stopPropagation();
+  setSplitCompare(false);
   $('file-input').value = '';
   $('dropzone-preview').classList.add('hidden');
   $('dropzone-empty').classList.remove('hidden');
