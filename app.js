@@ -11,7 +11,7 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261229t';
+} from './shared-ai.js?v=20261230c';
 import {
   toMetersXY,
   polyLengthM,
@@ -4690,33 +4690,52 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
     }
   }
 
-  // Case A2: One end at a numbered junction + other end mid-block (e.g. Blåsigvej mid-block -> #14 Holmegårdsvej)
-  if ((startNode && !endNode && !seg.direction && latLngPts.length >= 2) || (!startNode && endNode && latLngPts.length >= 2)) {
+  // Case A2: One end at a numbered junction + other end mid-block or long corridor.
+  // Trigger whenever we have 2+ points and either no short-branch direction OR the far point is >= 45 m from anchorNode
+  // (prevents long single-anchor corridors from ever falling into Case B and getting clamped to 28 m).
+  if ((startNode && !endNode && latLngPts.length >= 2) || (!startNode && endNode && latLngPts.length >= 2)) {
     const anchorNode = startNode || endNode;
-    const anchorOpen =
-      !sharedNodeIds.has(anchorNode.id) &&
-      (Boolean(startNode ? seg.startOpen : seg.endOpen) || labelSaysSideOfNode(anchorNode));
     const pFirst = latLngPts[0];
     const pLast = latLngPts[latLngPts.length - 1];
-    const midPt = distMeters(pFirst, anchorNode) >= distMeters(pLast, anchorNode) ? pFirst : pLast;
-    if (distMeters(midPt, anchorNode) >= 8) {
-      const routePts = await routeClosurePair(midPt, anchorNode, ways, segRoadHint);
-      if (routePts.length >= 2) {
+    const firstIsFar = distMeters(pFirst, anchorNode) >= distMeters(pLast, anchorNode);
+    const midPt = firstIsFar ? pFirst : pLast;
+    const farDist = distMeters(midPt, anchorNode);
+    const useFullRoute = Boolean(!startNode || !seg.direction || farDist >= 45);
+    if (useFullRoute && farDist >= 8) {
+      const anchorOpen =
+        !sharedNodeIds.has(anchorNode.id) &&
+        (Boolean(startNode ? seg.startOpen : seg.endOpen) || labelSaysSideOfNode(anchorNode));
+      // Preserve intermediate bend waypoints if provided (3+ points), anchored cleanly to anchorNode
+      const orderedPts =
+        latLngPts.length >= 3
+          ? firstIsFar
+            ? [...latLngPts.slice(0, -1), { lat: anchorNode.lat, lon: anchorNode.lon }]
+            : [{ lat: anchorNode.lat, lon: anchorNode.lon }, ...latLngPts.slice(1)]
+          : null;
+      const routePts = orderedPts
+        ? (await snapPass2Segment(orderedPts, ways, segRoadHint)) || (await routeClosurePair(midPt, anchorNode, ways, segRoadHint))
+        : await routeClosurePair(midPt, anchorNode, ways, segRoadHint);
+      if (routePts && routePts.length >= 2) {
         const refLat = routePts[0][0];
         const totalLen = polyLengthM(routePts, refLat);
         const endTrim = anchorOpen && totalLen > 32 ? openInsetForNode(anchorNode) : 0;
         if (totalLen - endTrim >= 5) {
-          return slicePolyByDistance(routePts, 0, totalLen - endTrim, refLat);
+          const anchorAtEnd =
+            distMeters({ lat: routePts[routePts.length - 1][0], lon: routePts[routePts.length - 1][1] }, anchorNode) <=
+            distMeters({ lat: routePts[0][0], lon: routePts[0][1] }, anchorNode);
+          return anchorAtEnd
+            ? slicePolyByDistance(routePts, 0, totalLen - endTrim, refLat)
+            : slicePolyByDistance(routePts, endTrim, totalLen, refLat);
         }
       }
     }
   }
 
-  // Case B: Short side-street branch starting from one numbered junction (e.g. Kammervej north from #5, Søndergade SE from #4)
+  // Case B: Short side-street branch starting from one numbered junction (e.g. side street north from #5)
   if (startNode && !endNode && ways.length) {
     const endHintPt = latLngPts.length >= 2 ? latLngPts[latLngPts.length - 1] : null;
     const hintDist = endHintPt ? distMeters(startNode, endHintPt) : null;
-    const targetM = Number(seg.metersFromNode) || (hintDist && hintDist >= 12 && hintDist <= 85 ? hintDist : 28);
+    const targetM = Number(seg.metersFromNode) || (hintDist && hintDist >= 12 && hintDist <= 1500 ? hintDist : 28);
     const branchStartOpen = !sharedNodeIds.has(startNode.id) && Boolean(seg.startOpen);
     const branchPts = traceBranchOnOsmWays(
       startNode,
@@ -4841,12 +4860,7 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
   const twoPt = await routeClosurePair(pStart, pEnd, ways, preferredRoadName);
   const twoPtLen = twoPt.length >= 2 ? polyLengthM(twoPt, pStart.lat) : Infinity;
   if (twoPt.length >= 2 && twoPtLen <= Math.max(directDist * 1.65, directDist + 90)) {
-    // If the direct 2-point route already closely follows the straight line between endpoints,
-    // keep it clean and never let an off-axis intermediate point drag it onto a parallel street.
-    if (twoPtLen <= Math.max(directDist * 1.28, directDist + 45)) {
-      return twoPt;
-    }
-    // Only split via a true corner waypoint if the 2-point route itself had to bend AND an intermediate point is > 75 m off
+    // Check if an explicit intermediate corner waypoint lies far off the 2-point route (e.g. sharp 90° bend / L-shaped closure)
     if (latLngPts.length > 2) {
       let worstCorner = null;
       let worstPerp = 0;
@@ -4857,13 +4871,15 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
           worstCorner = latLngPts[i];
         }
       }
-      if (worstCorner && worstPerp > 75) {
+      const isDirectStraight = twoPtLen <= Math.max(directDist * 1.28, directDist + 45);
+      const cornerThreshM = isDirectStraight ? 120 : 75;
+      if (worstCorner && worstPerp > cornerThreshM && (!isDirectStraight || directDist >= 250)) {
         const leg1 = await routeClosurePair(pStart, worstCorner, ways, preferredRoadName);
         const leg2 = await routeClosurePair(worstCorner, pEnd, ways, preferredRoadName);
         if (leg1.length >= 2 && leg2.length >= 2) {
           const combined = [...leg1, ...leg2.slice(1)];
           const combLen = polyLengthM(combined, pStart.lat);
-          if (combLen <= Math.max(directDist * 1.85, directDist + 130)) return combined;
+          if (combLen <= Math.max(directDist * 2.1, directDist + 200)) return combined;
         }
       }
     }
@@ -5015,23 +5031,39 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
   // Auto-widen across zoom levels (up to 2 steps):
   // - On explicit needsWiderMap: true from Gemini, always widen down to zoom 13 (~11 km x 11 km) with proportional shift.
   // - On initial mapMatches: false at zoom >= 15 (e.g. wide rural overview map vs. zoomed-in OSM crop), retry once at zoom 14.
-  // - On implicit markerNearEdge, only widen from zoom 17 -> 16 so town-center zoom 16 isn't degraded unnecessarily.
+  // - On implicit endpointNearEdge (checking BOTH o45Markers AND closedSegments[].points so red-line maps without O45 icons
+  //   also widen when touching the border), widen from zoom 17 -> 16 -> 14 and zoom 15 -> 14 with automatic edge-based shift.
   let curZoom = cfg.zoom;
   let curLat = centerLat;
   let curLon = centerLon;
   for (let widenStep = 0; widenStep < 2; widenStep++) {
-    const markerNearEdge =
-      Array.isArray(ground?.o45Markers) &&
-      ground.o45Markers.some((m) => {
+    const edgePts = [];
+    if (Array.isArray(ground?.o45Markers)) {
+      for (const m of ground.o45Markers) {
         const x = Number(m?.x);
         const y = Number(m?.y);
-        return Number.isFinite(x) && Number.isFinite(y) && (x < 55 || x > 945 || y < 55 || y > 945);
-      });
+        if (Number.isFinite(x) && Number.isFinite(y)) edgePts.push({ x, y });
+      }
+    }
+    if (Array.isArray(ground?.closedSegments)) {
+      for (const seg of ground.closedSegments) {
+        for (const pair of Array.isArray(seg?.points) ? seg.points : []) {
+          const x = Number(Array.isArray(pair) ? pair[0] : pair?.x);
+          const y = Number(Array.isArray(pair) ? pair[1] : pair?.y);
+          if (Number.isFinite(x) && Number.isFinite(y)) edgePts.push({ x, y });
+        }
+      }
+    }
+    const edgeMargin = curZoom >= 17 ? 55 : 42;
+    const hitEdgePts = edgePts.filter(
+      (p) => p.x < edgeMargin || p.x > 1000 - edgeMargin || p.y < edgeMargin || p.y > 1000 - edgeMargin
+    );
+    const endpointNearEdge = hitEdgePts.length > 0;
     const explicitWider = Boolean(ground?.needsWiderMap);
     const mismatchRetry = ground?.mapMatches === false && curZoom >= 15 && widenStep === 0;
     const wantsWider = explicitWider
       ? curZoom > 13
-      : mismatchRetry || (ground?.mapMatches === true && markerNearEdge && curZoom >= 17);
+      : mismatchRetry || (ground?.mapMatches === true && endpointNearEdge && curZoom >= 15);
     if (!wantsWider) break;
 
     const nextZoom = mismatchRetry
@@ -5048,7 +5080,19 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
       spanTiles: 4,
       overpassRadius: nextZoom >= 16 ? 700 : 0,
     };
-    const shiftVec = compassToVec(ground?.shiftDirection);
+    let shiftVec = compassToVec(ground?.shiftDirection);
+    if (!shiftVec && hitEdgePts.length) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of hitEdgePts) {
+        if (p.x < edgeMargin) sx -= 1;
+        else if (p.x > 1000 - edgeMargin) sx += 1;
+        if (p.y < edgeMargin) sy += 1;
+        else if (p.y > 1000 - edgeMargin) sy -= 1;
+      }
+      const len = Math.hypot(sx, sy);
+      if (len > 0) shiftVec = [sx / len, sy / len];
+    }
     if (shiftVec) {
       const shiftByZoom = { 17: 220, 16: 700, 15: 1400, 14: 2600 };
       const shiftM = shiftByZoom[curZoom] || 800;

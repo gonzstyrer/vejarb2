@@ -349,6 +349,9 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   const p2 = buildVisualGroundPrompt({ planCount: 2, hasCrop: false, info: { closedStreet: 'Hovedgade' }, junctions: [{ id: 1, names: ['A', 'B'], isRoundabout: true }] });
   assert.ok(p2.includes('#1: A & B (rundkørsel)'), 'VisualGround-prompt skal vise rundkørsel-badge');
   assert.ok(p2.includes('BILLEDE 1 til 2'), 'VisualGround-prompt skal beskrive flere planbilleder');
+  assert.ok(p2.includes('O45-BOM SLÅR YDRE C21/C22-FORVARSLING'), 'VisualGround-prompt skal præcisere O45 vs C21/C22');
+  assert.ok(p2.includes('GENNEMGÅENDE HOVEDGADE FORBI SPÆRRET KRYDS'), 'VisualGround-prompt skal håndtere hovedgade forbi kryds');
+  assert.ok(p2.includes('rød/farvet spærringslinje'), 'VisualGround-prompt skal udvide kortet ved farvede spærringslinjer');
   const pc = buildCopilotPrompt({ fileName: 'plan.pdf' });
   assert.ok(pc.includes('plan.pdf') && pc.includes(DANISH_SIGNS_GUIDE.slice(0, 40)));
   const sharedSrc = fs.readFileSync(path.join(ROOT, 'shared-ai.js'), 'utf8');
