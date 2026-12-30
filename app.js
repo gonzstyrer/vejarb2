@@ -3121,6 +3121,8 @@ function setSplitCompare(active) {
     clearPlanHiresOverlay();
   }
 
+  syncPass2ConfirmPosition();
+
   requestAnimationFrame(() => map.invalidateSize());
   setTimeout(() => map.invalidateSize(), 180);
 }
@@ -3337,10 +3339,31 @@ $('btn-run-ai').addEventListener('click', async () => {
   }
 });
 
+function syncPass2ConfirmPosition() {
+  const box = $('pass2-confirm-box');
+  if (!box) return;
+  if (state.isSplitCompare) {
+    const panelRight = document.querySelector('.panel-right');
+    if (panelRight && box.parentElement !== panelRight) {
+      panelRight.appendChild(box);
+    }
+    box.classList.add('is-under-map');
+  } else {
+    const aiBox = $('ai-box');
+    if (aiBox && box.previousElementSibling !== aiBox) {
+      aiBox.insertAdjacentElement('afterend', box);
+    }
+    box.classList.remove('is-under-map');
+  }
+}
+
 function hidePass2ConfirmBox() {
   state.pendingPass2 = null;
   const box = $('pass2-confirm-box');
   if (box) box.classList.add('hidden');
+  if (state.isSplitCompare) {
+    requestAnimationFrame(() => map.invalidateSize());
+  }
 }
 
 function showPass2ConfirmBox(locatedVia, customText = '') {
@@ -3356,8 +3379,12 @@ function showPass2ConfirmBox(locatedVia, customText = '') {
     textEl.textContent =
       'Trin 1 kunne ikke finde stedet automatisk. Træk den blå nål på kortet til det rigtige område, og klik derefter Fortsæt for at køre OSM-kortmatch (Trin 2).';
   }
+  syncPass2ConfirmPosition();
   box.classList.toggle('is-warning', !locatedVia && !customText);
   box.classList.remove('hidden');
+  if (state.isSplitCompare) {
+    requestAnimationFrame(() => map.invalidateSize());
+  }
 }
 
 async function executePass2Ground(pending) {

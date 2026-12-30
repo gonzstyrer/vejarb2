@@ -1059,6 +1059,24 @@ textarea {
   background: var(--yellow-bg);
 }
 
+.pass2-confirm-box.is-under-map {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.pass2-confirm-box.is-under-map .pass2-confirm-text {
+  flex: 1 1 240px;
+}
+
+.pass2-confirm-box.is-under-map .pass2-confirm-actions {
+  flex-shrink: 0;
+}
+
 .pass2-confirm-text {
   font-size: 0.82rem;
   font-weight: 600;
