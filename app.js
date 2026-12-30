@@ -2818,7 +2818,7 @@ function syncActivePlanToState() {
     fnEl.title = state.plans.map((p) => p.fileName).join(' · ');
   }
   const clearBtn = $('btn-clear-file');
-  if (clearBtn) clearBtn.textContent = state.plans.length > 1 ? 'Ryd alle' : 'Fjern';
+  if (clearBtn) clearBtn.textContent = state.plans.length > 1 ? 'Ryd alle' : 'Ryd';
   const addBtn = $('btn-add-plan');
   if (addBtn) {
     addBtn.disabled = state.plans.length >= MAX_PLANS;
