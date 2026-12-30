@@ -11,7 +11,7 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261230c';
+} from './shared-ai.js?v=20261230i';
 import {
   toMetersXY,
   polyLengthM,
@@ -2945,6 +2945,7 @@ function clearAllPlans() {
   syncActivePlanToState();
   redrawUserLines();
   updateClosureConfirmUI();
+  updateAiActionRowVisibility();
 }
 
 function openUploadedInNewTab(e) {
@@ -3287,14 +3288,10 @@ async function addPlanFiles(fileList) {
   state.activePlanIdx = firstNewIdx;
   syncActivePlanToState();
 
+  updateAiActionRowVisibility();
   const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
   const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
   const hasAiKey = Boolean(localKey || fallbackKey || state.hasServerGeminiKey);
-  if (hasAiKey) {
-    $('ai-action-row').classList.remove('hidden');
-  } else {
-    $('ai-action-row').classList.add('hidden');
-  }
 
   const truncNote = truncated ? ` (maks. ${MAX_PLANS} kort pr. sag — overskydende udeladt)` : '';
   if (state.plans.length > 1) {
@@ -3317,8 +3314,41 @@ async function handleFile(file) {
   await addPlanFiles([file]);
 }
 
+function updateAiActionRowVisibility() {
+  const row = $('ai-action-row');
+  const btn = $('btn-run-ai');
+  const extraEl = $('extra-info-input');
+  const clearExtraBtn = $('btn-clear-extra-info');
+  const hasPlans = Boolean(state.imageBase64);
+  const hasText = Boolean(extraEl?.value.trim());
+  if (clearExtraBtn) {
+    clearExtraBtn.classList.toggle('hidden', !hasText);
+  }
+  const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
+  const hasKey = Boolean(localKey || fallbackKey || state.hasServerGeminiKey);
+  if (row) {
+    row.classList.toggle('hidden', !((hasPlans || hasText) && hasKey));
+  }
+  if (btn && !btn.classList.contains('is-loading')) {
+    btn.textContent = hasPlans ? '✨ Analysér skilteplan med Gemini' : '✨ Analysér tekst med Gemini';
+  }
+}
+
+$('extra-info-input')?.addEventListener('input', updateAiActionRowVisibility);
+$('btn-clear-extra-info')?.addEventListener('click', () => {
+  const extraEl = $('extra-info-input');
+  if (extraEl) {
+    extraEl.value = '';
+    extraEl.focus();
+  }
+  updateAiActionRowVisibility();
+});
+
 $('btn-run-ai').addEventListener('click', async () => {
-  if (!state.imageBase64) return;
+  const hasPlans = Boolean(state.imageBase64);
+  const hasText = Boolean($('extra-info-input')?.value.trim());
+  if (!hasPlans && !hasText) return;
   const localKey = localStorage.getItem(GEMINI_KEY_STORAGE) || '';
   const fallbackKey = localStorage.getItem(GEMINI_FALLBACK_KEY_STORAGE) || '';
   if (!localKey && !fallbackKey && !state.hasServerGeminiKey) {
@@ -3326,16 +3356,15 @@ $('btn-run-ai').addEventListener('click', async () => {
     return;
   }
   const btn = $('btn-run-ai');
-  const origLabel = btn.textContent;
   btn.disabled = true;
   btn.classList.add('is-loading');
-  btn.textContent = 'Analyserer med Gemini...';
+  btn.textContent = hasPlans ? 'Analyserer med Gemini...' : 'Analyserer tekst med Gemini...';
   try {
     await runAiAnalysis(localKey, fallbackKey);
   } finally {
     btn.disabled = false;
     btn.classList.remove('is-loading');
-    btn.textContent = origLabel;
+    updateAiActionRowVisibility();
   }
 });
 
@@ -3488,22 +3517,24 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
   const planImages = getPlanImagesForAi();
   const planCount = planImages.length;
   aiBox.textContent =
-    planCount > 1
-      ? `🤖 Analyserer ${planCount} skilteplaner samlet med Gemini...`
-      : '🤖 Analyserer skilteplan med Gemini...';
+    planCount === 0
+      ? '🤖 Analyserer tekst med Gemini...'
+      : planCount > 1
+        ? `🤖 Analyserer ${planCount} skilteplaner samlet med Gemini...`
+        : '🤖 Analyserer skilteplan med Gemini...';
   aiBox.classList.remove('hidden');
   aiBox.classList.add('is-loading');
   const extraInfo = $('extra-info-input')?.value.trim() || '';
   const combinedText = [
     getCombinedExtractedTextForAi(),
-    extraInfo ? `Ekstra info: ${extraInfo}` : '',
+    extraInfo ? (planCount > 0 ? `Ekstra info: ${extraInfo}` : extraInfo) : '',
   ]
     .filter(Boolean)
     .join('\n');
   try {
-    // For single plan, include auto-crop; for multiple plans, only include manual user crop to keep payload crisp
-    const effCropBase64 = state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null);
-    const effCropMime = state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null;
+    // For single plan, include auto-crop; for multiple plans or text-only, omit auto-crop
+    const effCropBase64 = planCount > 0 ? state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null) : null;
+    const effCropMime = planCount > 0 ? (state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null) : null;
     const aiMode = getAiMode();
     const pass1Tier = aiMode === 'pro' ? 'pro' : 'flash';
     const pass2Tier = aiMode === 'flash' ? 'flash' : 'pro';
@@ -3518,8 +3549,8 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
         },
         body: JSON.stringify({
           images: planImages,
-          imageBase64: state.imageBase64,
-          mimeType: state.imageMime,
+          imageBase64: planCount > 0 ? state.imageBase64 : null,
+          mimeType: planCount > 0 ? state.imageMime : null,
           cropBase64: effCropBase64,
           cropMime: effCropMime,
           extractedText: combinedText,
@@ -3534,7 +3565,7 @@ async function runAiAnalysis(localKey, fallbackKey = '') {
         planImages,
         combinedText,
         (model) => {
-          const scopeLabel = planCount > 1 ? `${planCount} kort` : 'skilteplan';
+          const scopeLabel = planCount === 0 ? 'tekst' : planCount > 1 ? `${planCount} kort` : 'skilteplan';
           aiBox.textContent = `🤖 Analyserer ${scopeLabel} med ${model}${effCropBase64 ? ' (inkl. nærbillede)' : ''}...`;
         },
         effCropBase64,
@@ -3744,7 +3775,7 @@ async function callGeminiDirect(
 ) {
   const images = Array.isArray(planImages) ? planImages.filter((i) => i?.data) : [];
   const prompt = buildAnalyzePlanPrompt({
-    planCount: images.length || 1,
+    planCount: images.length,
     hasCrop: Boolean(cropBase64),
     extractedText: extractedText || '',
   });
@@ -4804,14 +4835,16 @@ async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], shar
 
 async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 'pro', fallbackApiKey = '') {
   const planImages = getPlanImagesForAi();
-  const planCount = planImages.length || 1;
-  const effCropBase64 = state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null);
-  const effCropMime = state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null;
+  const planCount = planImages.length;
+  const effCropBase64 = planCount > 0 ? state.cropBase64 || (planCount === 1 ? state.autoCropBase64 : null) : null;
+  const effCropMime = planCount > 0 ? (state.cropBase64 ? state.cropMime : planCount === 1 ? state.autoCropMime : null) : null;
+  const extraText = $('extra-info-input')?.value.trim() || '';
   const prompt = buildVisualGroundPrompt({
     planCount,
     hasCrop: Boolean(effCropBase64),
     info,
     junctions: osmGrid.junctions,
+    extraText,
   });
   if (state.hasServerApi) {
     const resp = await fetch('/api/ground-plan', {
@@ -4823,8 +4856,8 @@ async function callGeminiVisualGround(apiKey, osmGrid, info, onProgress, tier = 
       },
       body: JSON.stringify({
         images: planImages,
-        imageBase64: state.imageBase64,
-        mimeType: state.imageMime,
+        imageBase64: planCount > 0 ? state.imageBase64 : null,
+        mimeType: planCount > 0 ? state.imageMime : null,
         cropBase64: effCropBase64,
         cropMime: effCropMime,
         osmBase64: osmGrid.base64,
@@ -5992,11 +6025,7 @@ $('btn-save-settings').addEventListener('click', () => {
       localStorage.setItem(PAUSE_PASS1_STORAGE, pauseChk.checked ? '1' : '0');
     } catch {}
   }
-  if (state.imageBase64 && (val || fbVal || state.hasServerGeminiKey)) {
-    $('ai-action-row').classList.remove('hidden');
-  } else {
-    $('ai-action-row').classList.add('hidden');
-  }
+  updateAiActionRowVisibility();
   $('settings-dialog').close();
 });
 
@@ -6013,4 +6042,5 @@ $('btn-save-settings').addEventListener('click', () => {
   } catch {
     state.hasServerApi = false;
   }
+  updateAiActionRowVisibility();
 })();

@@ -945,6 +945,23 @@ textarea {
   margin-bottom: 4px;
 }
 
+.extra-info-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.extra-info-header label {
+  margin-bottom: 0;
+}
+
+.extra-info-header .btn-small {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+
 .ai-action-row {
   margin-top: 8px;
 }

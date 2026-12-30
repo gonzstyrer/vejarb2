@@ -114,13 +114,14 @@ async function analyzePlanWithGemini({
   if (!key && !fbKey) throw new Error('Ingen Gemini API-nøgle angivet.');
 
   const planImages = normalizePlanImages({ images, imageBase64, mimeType });
-  if (!planImages.length) throw new Error('Ingen skilteplan-billeder modtaget.');
+  const textInput = String(extractedText || '').trim();
+  if (!planImages.length && !textInput) throw new Error('Ingen skilteplan-billeder eller tekst modtaget.');
 
   const tier = modelTier === 'flash' ? 'flash' : 'pro';
   const prompt = buildAnalyzePlanPrompt({
     planCount: planImages.length,
     hasCrop: Boolean(cropBase64),
-    extractedText: extractedText || '',
+    extractedText: textInput,
   });
   const parts = [{ text: prompt }];
   for (const img of planImages) {

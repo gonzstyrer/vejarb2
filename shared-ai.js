@@ -76,6 +76,37 @@ export const DANISH_SIGNS_GUIDE = `Generelle regler for danske vejarbejds-skilte
 - LANDSBYER OG POSTBYER ("locality"): Hvis arbejdet ligger i en landsby eller bydel, der deler postnummer med en anden by, skal landsbynavnet angives i "locality" og tages med i både "address" og "closureLocations".`;
 
 export function buildAnalyzePlanPrompt({ planCount = 1, hasCrop = false, extractedText = '' } = {}) {
+  if (planCount === 0) {
+    const textBlock = String(extractedText || '').trim().slice(0, 6000);
+    return `Du analyserer en dansk tekstbeskrivelse / trafikmelding om et vejarbejde eller en vejspærring (uden vedhæftet skilteplan-billede). Udtræk følgende som ren JSON (uden markdown-kodeblok):
+{
+  "title": "",
+  "locality": "",
+  "address": "",
+  "lat": null,
+  "lon": null,
+  "closureLocations": [],
+  "closedIntersections": [],
+  "betweenCrossStreets": [],
+  "relativeLocation": null,
+  "signsFound": [],
+  "closedStreet": "",
+  "closedDescription": "",
+  "detourDescription": "",
+  "blindVejInfo": "",
+  "confidence": "high|medium|low"
+}
+REGLER FOR TEKSTANALYSE:
+- USIKKERHED / TVIVL: Gæt ALDRIG vejnavne, husnumre, postnumre eller kryds som ikke fremgår af teksten. Sæt "confidence" til "low", hvis stedet er uklart eller mangler by/postnummer.
+- HUSNUMMERINTERVALLER: Hvis teksten nævner en strækning mellem to husnumre (fx "Vejnavn mellem nr. 10 og 24, 9600 By"), opdel dem som to separate søgbare adresser i "closureLocations": ["Vejnavn 10, 9600 By", "Vejnavn 24, 9600 By"].
+- MELLEM TVÆRVEJE: Hvis teksten nævner spærring på en vej mellem to krydsende veje (fx "Vej A mellem Vej B og Vej C, 9600 By"), angiv begge yderkryds i "closureLocations": ["Vej A & Vej B, 9600 By", "Vej A & Vej C, 9600 By"] og tværvejene i "betweenCrossStreets": ["Vej B", "Vej C"].
+- LANDSBYER OG POSTBYER ("locality"): Hvis teksten nævner en landsby/bydel, der deler postnummer med en anden by, angiv landsbynavnet i "locality" og tag det med i "address" og "closureLocations".
+- OMKØRSEL OG BLIND VEJ: Skriv omkørselsveje i "detourDescription" og blind-vej-info i "blindVejInfo" — bland dem ikke ind i "closureLocations".
+- "lat" og "lon" må KUN udfyldes, hvis eksakte WGS84 GPS-koordinater står skrevet direkte i teksten; ellers skal de være null.
+
+Tekst til analyse:
+${textBlock}`;
+  }
   const multiHint =
     planCount > 1
       ? `\n- FLERE KORT I SAMME SAG (${planCount} kort): Billede 1 til ${planCount} er forskellige kort, detailplaner eller PDF-sider fra DEN SAMME vejarbejdssag (fx oversigtsplan + detailplaner/etaper). Kombinér oplysningerne på tværs af ALLE ${planCount} kort, saml samtlige fysiske O45-spærringer i "closureLocations" uden dubletter, og brug detailkortene til præcise kryds/husnumre og oversigtskortet til sammenhæng og omkørsel.`
@@ -145,9 +176,11 @@ VIGTIGT: "lat" og "lon" må KUN udfyldes hvis præcise GPS-koordinater står skr
     .join('\n\n');
 }
 
-export function buildVisualGroundPrompt({ planCount = 1, hasCrop = false, info = null, junctions = [] } = {}) {
-  const planDesc =
-    planCount > 1
+export function buildVisualGroundPrompt({ planCount = 1, hasCrop = false, info = null, junctions = [], extraText = '' } = {}) {
+  const isTextOnly = planCount === 0;
+  const planDesc = isTextOnly
+    ? 'Der er IKKE vedhæftet et skilteplan-billede — du bruger tekstbeskrivelsen herunder sammen med OpenStreetMap-kortet.'
+    : planCount > 1
       ? hasCrop
         ? `BILLEDE 1 til ${planCount} er flere skilteplaner/detailkort for den samme sag, og BILLEDE ${planCount + 1} er et skarpt nærbillede af et arbejdsområde. Kombinér samtlige fysiske O45-spærringer på tværs af alle planbillederne.`
         : `BILLEDE 1 til ${planCount} er flere skilteplaner/detailkort for den samme sag (fx oversigtsplan + detailplaner). Kombinér samtlige fysiske O45-spærringer på tværs af alle planbillederne.`
@@ -157,18 +190,27 @@ export function buildVisualGroundPrompt({ planCount = 1, hasCrop = false, info =
   const hintParts = [];
   if (info?.closedStreet) hintParts.push(`Foreløbig vej: ${info.closedStreet}`);
   if (info?.closedDescription) hintParts.push(`Foreløbig beskrivelse: ${info.closedDescription}`);
+  if (isTextOnly && Array.isArray(info?.closureLocations) && info.closureLocations.length) {
+    hintParts.push(`Spærringspunkter: ${info.closureLocations.join(' | ')}`);
+  }
+  if (isTextOnly && extraText) {
+    hintParts.push(`Original brugertekst: ${String(extraText).trim().slice(0, 1200)}`);
+  }
   const hintLine = hintParts.length ? `\nKontekst fra trin 1: ${hintParts.join(' | ')}` : '';
   const junctionBlock = junctions.length
     ? `\nNUMMEREREDE VEJKRYDS PÅ OPENSTREETMAP-KORTET (mørkeblå nummererede cirkler):\n${junctions
         .map((j) => `#${j.id}: ${j.names.join(' & ') || 'Vejkryds'}${j.isRoundabout ? ' (rundkørsel)' : ''}`)
         .join('\n')}\n`
     : '';
-  return `Du sammenligner to kort over det SAMME område i Danmark:
+  const introLine = isTextOnly
+    ? 'Du matcher en dansk tekstbeskrivelse af en vejspærring mod et skarpt OpenStreetMap-kort over området:'
+    : 'Du sammenligner to kort over det SAMME område i Danmark:';
+  return `${introLine}
 - ${planDesc}
 - DET SIDSTE BILLEDE er et skarpt OpenStreetMap-kort over samme område med et blåt koordinatgitter (X: 0..1000 venstre→højre, Y: 0..1000 top→bund)${junctions.length ? ' samt nummererede mørkeblå cirkler (#1, #2, ...) på hvert vejkryds' : ''}.
 ${junctionBlock}
 OPGAVE:
-1. Tjek om skilteplanen og OpenStreetMap-kortet viser det samme område ("mapMatches": true/false). Hvis du er i tvivl eller kortene ikke stemmer overens, sæt "mapMatches": false.
+1. Tjek om ${isTextOnly ? 'tekstbeskrivelsen' : 'skilteplanen'} og OpenStreetMap-kortet viser det samme område ("mapMatches": true/false). Hvis du er i tvivl eller ${isTextOnly ? 'vejen/området' : 'kortene'} ikke stemmer overens, sæt "mapMatches": false.
 2. Find HVER ENESTE fysiske spærring på skilteplanen: rød/hvide O45-spærrebomme (også små bomme med gule blink/prikker tæt ved rundkørsler eller gule omkørselspile), C21-forbudsskilte, røde tværstreger hen over en vej, farvede/skraverede "Arbejdsområde"-bånd langs vejen, eller vejarbejder-ikon på busrutens normalstreg.
    - TJEK NORDPIL & ROTATION: Hvis skilteplanen er roteret i forhold til OpenStreetMap-kortet (hvor nord altid er opad), skal du kompensere for rotationen, så spærringen lander på den rigtige side af hovedvejen/krydset.
    - INDSNÆVRING ER IKKE SPÆRRING: Kegler/N42/N44-indsnævring eller signalregulering i ét spor på en hovedvej lukker IKKE hovedvejen — medtag kun veje, der faktisk er totalspærret.

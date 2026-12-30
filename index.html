@@ -28,7 +28,7 @@
       integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261230g" />
+    <link rel="stylesheet" href="styles.css?v=20261230i" />
   </head>
   <body>
     <header class="topbar">
@@ -157,11 +157,16 @@
             </div>
           </div>
           <div class="form-row extra-info-row">
-            <label for="extra-info-input">Yderligere info (valgfri)</label>
+            <div class="extra-info-header">
+              <label for="extra-info-input">Yderligere info / ren tekstanalyse (valgfri)</label>
+              <button id="btn-clear-extra-info" class="btn btn-small btn-ghost hidden" type="button" title="Ryd tekstfeltet">
+                Ryd
+              </button>
+            </div>
             <textarea
               id="extra-info-input"
               rows="2"
-              placeholder="Fx spærret mellem nr. 10 og 24, tidsrum, omkørselsvej eller andre noter..."
+              placeholder="Skriv eller indsæt tekst om spærringen (virker også uden PDF — fx 'Bredgade mellem nr. 10 og 24, 9610 Nørager')..."
             ></textarea>
           </div>
           <div id="ai-action-row" class="ai-action-row hidden">
@@ -372,6 +377,6 @@
       integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
       crossorigin=""
     ></script>
-    <script type="module" src="app.js?v=20261230h"></script>
+    <script type="module" src="app.js?v=20261230i"></script>
   </body>
 </html>
