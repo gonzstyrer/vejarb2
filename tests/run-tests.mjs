@@ -8,6 +8,7 @@ import {
   getSafeRawPreviewMime,
   isSafePreviewDataUrl,
   extractDanishPostcode,
+  extractMentionedDistanceMeters,
   filterNominatimItemsByPostcode,
   DANISH_SIGNS_GUIDE,
   buildAnalyzePlanPrompt,
@@ -355,6 +356,8 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(p2.includes('#1: A & B (rundkørsel)'), 'VisualGround-prompt skal vise rundkørsel-badge');
   assert.ok(p2.includes('BILLEDE 1 til 2'), 'VisualGround-prompt skal beskrive flere planbilleder');
   assert.ok(p2.includes('O45-BOM SLÅR YDRE C21/C22-FORVARSLING'), 'VisualGround-prompt skal præcisere O45 vs C21/C22');
+  assert.ok(p2.includes('O45-BOM MED "BEBOERKØRSEL TILLADT"'), 'VisualGround-prompt skal præcisere at O45 med Beboerkørsel tilladt altid spærrer for busser/gennemkørsel');
+  assert.ok(p2.includes('FLERE SEPARATE O45-PAR / DELETAPER'), 'VisualGround-prompt skal kræve at flere separate O45-zoner på samme gade returneres som separate segmenter');
   assert.ok(p2.includes('GENNEMGÅENDE HOVEDGADE FORBI SPÆRRET KRYDS'), 'VisualGround-prompt skal håndtere hovedgade forbi kryds');
   assert.ok(p2.includes('rød/farvet spærringslinje'), 'VisualGround-prompt skal udvide kortet ved farvede spærringslinjer');
   assert.ok(p2.includes('gråt/sort-indrammet arbejdsområde'), 'VisualGround-prompt skal nævne grå/sort-indrammede arbejdsområder');
@@ -383,6 +386,17 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
     { promptTokens: 3000, outputTokens: 1500, thoughtsTokens: 0, costUsd: 0, isFreeFallback: true },
   ]);
   assert.ok(summaryFree.startsWith('0 kr.'), `Forventede 0 kr. for gratis backup, fik ${summaryFree}`);
+});
+
+await test('extractMentionedDistanceMeters udtrækker strækningslængder og ignorerer støj', () => {
+  assert.equal(extractMentionedDistanceMeters('Strækningen er spærret på ca. 1,3 km mellem to kryds'), 1300);
+  assert.equal(extractMentionedDistanceMeters('Spærret 850 m nord for byen'), 850);
+  assert.equal(extractMentionedDistanceMeters('Landevej spærret 2.5 km'), 2500);
+  assert.equal(extractMentionedDistanceMeters('Arbejdsområde på 1.200 meter'), 1200);
+  assert.equal(extractMentionedDistanceMeters('Rute 181, 7752 Snedsted, 19.10.2026'), 0);
+  assert.equal(extractMentionedDistanceMeters('Skilt opstillet 20 m før krydset m.v.'), 0);
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('id="btn-plan-rotate"'), 'index.html skal indeholde 90°-rotationsknap i delt visning');
 });
 
 console.log('\n=== 4. Geometri-enhedstests (shared-routes.js) ===');

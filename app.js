@@ -5,13 +5,14 @@ import {
   getSafeRawPreviewMime,
   isSafePreviewDataUrl,
   extractDanishPostcode,
+  extractMentionedDistanceMeters,
   filterNominatimItemsByPostcode,
   buildAnalyzePlanPrompt,
   buildCopilotPrompt,
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261230j';
+} from './shared-ai.js?v=20261230l';
 import {
   toMetersXY,
   polyLengthM,
@@ -2914,6 +2915,7 @@ function updateSplitCompareActivePlan() {
         ? `Kort ${state.activePlanIdx + 1}/${state.plans.length}: ${active.fileName}`
         : active.fileName || 'Uploadet skilteplan';
   }
+  planRotationDeg = ((Number(active?.rotationDeg) || 0) % 360 + 360) % 360;
   resetPlanCompareView();
 }
 
@@ -2944,6 +2946,7 @@ function removePlanAt(idx) {
 
 function clearAllPlans() {
   setSplitCompare(false);
+  planRotationDeg = 0;
   revokeAllPlanObjectUrls();
   state.plans = [];
   state.activePlanIdx = 0;
@@ -2985,15 +2988,30 @@ function openUploadedInNewTab(e) {
   setStatus('Kun PDF, PNG, JPEG og WebP kan åbnes råt i en ny fane.', true);
 }
 
-// Split 50/50 side-by-side plan viewer with smooth zoom & pan + crisp live PDF vector re-rendering
+// Split 50/50 side-by-side plan viewer with smooth zoom, pan & 90° rotation + crisp live PDF vector re-rendering
 const MAX_PLAN_ZOOM = 12;
 let planZoom = 1;
 let planPanX = 0;
 let planPanY = 0;
+let planRotationDeg = 0;
 let planDragStart = null;
 let planHiresTimer = null;
 let planHiresSeq = 0;
 let planHiresRenderTask = null;
+
+function getPlanRotationFitScale() {
+  if (planRotationDeg % 180 === 0) return 1;
+  const stage = $('plan-compare-stage');
+  const img = $('plan-compare-img');
+  if (!stage || !img) return 1;
+  const stageW = stage.clientWidth;
+  const stageH = stage.clientHeight;
+  const imgW = img.offsetWidth;
+  const imgH = img.offsetHeight;
+  if (stageW < 20 || stageH < 20 || imgW < 20 || imgH < 20) return 1;
+  // When rotated 90°/270°, width and height swap; fit cleanly within 96% of the stage.
+  return Math.min((stageW * 0.96) / imgH, (stageH * 0.96) / imgW);
+}
 
 function clearPlanHiresOverlay() {
   if (planHiresTimer) {
@@ -3049,7 +3067,8 @@ async function renderPlanHiresVector() {
 
   const leftInStage = imgRect.left - stageRect.left;
   const topInStage = imgRect.top - stageRect.top;
-  const baseVp = pdfPage.getViewport({ scale: 1 });
+  const totalRotation = (((pdfPage.rotate || 0) + planRotationDeg) % 360 + 360) % 360;
+  const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRotation });
   const pdfScale = (imgRect.width / Math.max(baseVp.width, 1)) * dpr;
   if (!Number.isFinite(pdfScale) || pdfScale <= 0) return;
 
@@ -3060,7 +3079,12 @@ async function renderPlanHiresVector() {
 
   // Render onto an unclipped offscreen canvas using viewport offsetX/offsetY so PDFs with
   // page-level transparency groups (e.g. CorelDRAW aerial orthophotos) never drop raster layers.
-  const fullVp = pdfPage.getViewport({ scale: pdfScale, offsetX: pageX, offsetY: pageY });
+  const fullVp = pdfPage.getViewport({
+    scale: pdfScale,
+    rotation: totalRotation,
+    offsetX: pageX,
+    offsetY: pageY,
+  });
   const offCanvas = document.createElement('canvas');
   offCanvas.width = wPx;
   offCanvas.height = hPx;
@@ -3100,16 +3124,33 @@ async function renderPlanHiresVector() {
 function applyPlanCompareTransform() {
   const img = $('plan-compare-img');
   const readout = $('plan-zoom-readout');
+  const rotBtn = $('btn-plan-rotate');
+  const effScale = planZoom * getPlanRotationFitScale();
   if (img) {
-    img.style.transform = `translate(${planPanX.toFixed(1)}px, ${planPanY.toFixed(1)}px) scale(${planZoom.toFixed(3)})`;
+    img.style.transform = `translate(${planPanX.toFixed(1)}px, ${planPanY.toFixed(1)}px) scale(${effScale.toFixed(3)}) rotate(${planRotationDeg}deg)`;
   }
   if (readout) {
     readout.textContent = `${Math.round(planZoom * 100)}%`;
+  }
+  if (rotBtn) {
+    rotBtn.textContent = planRotationDeg ? `↻ ${planRotationDeg}°` : '↻ 90°';
+    rotBtn.title = planRotationDeg
+      ? `Roteret ${planRotationDeg}° — klik for at rotere 90° videre (R)`
+      : 'Rotér skilteplan 90° med uret (R)';
   }
   clearPlanHiresOverlay();
   if (!planDragStart) {
     schedulePlanHiresRender();
   }
+}
+
+function rotatePlanCompare(deltaDeg = 90) {
+  planRotationDeg = ((planRotationDeg + deltaDeg) % 360 + 360) % 360;
+  const active = state.plans[state.activePlanIdx];
+  if (active) active.rotationDeg = planRotationDeg;
+  planPanX = 0;
+  planPanY = 0;
+  applyPlanCompareTransform();
 }
 
 function resetPlanCompareView() {
@@ -3832,12 +3873,7 @@ function gridXYToLatLon(x, y, meta) {
   return { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) };
 }
 
-function pickOsmGridConfig() {
-  if (state.closurePts.length < 2) {
-    // Only a single anchor point from Pass 1 — span is unknown (e.g. long main street / town-center event),
-    // so start at zoom 16 (~1.3 km x 1.3 km at 1024x1024 px) instead of zoom 17 (~660 m).
-    return { zoom: 16, spanTiles: 4, overpassRadius: 700 };
-  }
+function pickOsmGridConfig(info = null) {
   const pts = state.closurePts;
   let maxSpan = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -3846,11 +3882,20 @@ function pickOsmGridConfig() {
       if (d > maxSpan) maxSpan = d;
     }
   }
-  if (maxSpan > 8000) return null; // Very long rural corridor (>8 km), keep Pass 1
-  if (maxSpan > 4200) return { zoom: 13, spanTiles: 4, overpassRadius: 0 };
-  if (maxSpan > 2200) return { zoom: 14, spanTiles: 4, overpassRadius: 0 };
-  if (maxSpan > 900) return { zoom: 15, spanTiles: 4, overpassRadius: 0 };
-  if (maxSpan > 420) return { zoom: 16, spanTiles: 4, overpassRadius: 700 };
+  const mentionedM = extractMentionedDistanceMeters(
+    [info?.closedDescription, info?.title, $('extra-info-input')?.value].filter(Boolean).join(' ')
+  );
+  const effectiveSpan = Math.max(maxSpan, mentionedM);
+  if (effectiveSpan > 8000) return null; // Very long rural corridor (>8 km), keep Pass 1
+  if (effectiveSpan > 4200) return { zoom: 13, spanTiles: 4, overpassRadius: 0 };
+  if (effectiveSpan > 2200) return { zoom: 14, spanTiles: 4, overpassRadius: 0 };
+  if (effectiveSpan > 900) return { zoom: 15, spanTiles: 4, overpassRadius: 0 };
+  if (pts.length < 2) {
+    // Only a single anchor point from Pass 1 and no longer stated distance —
+    // start at zoom 16 (~1.3 km x 1.3 km at 1024x1024 px) instead of zoom 17 (~660 m).
+    return { zoom: 16, spanTiles: 4, overpassRadius: 700 };
+  }
+  if (effectiveSpan > 420) return { zoom: 16, spanTiles: 4, overpassRadius: 700 };
   return { zoom: 17, spanTiles: 4, overpassRadius: 380 };
 }
 
@@ -5093,7 +5138,7 @@ function healClosureSegments(validSegments, ways = []) {
 }
 
 async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier = 'pro', fallbackKey = '') {
-  const cfg = pickOsmGridConfig();
+  const cfg = pickOsmGridConfig(info);
   if (!cfg) return { ok: false, reason: 'strækningen er over 8 km' };
 
   // Compute center of Pass 1 closure (or marker center)
@@ -5401,6 +5446,7 @@ $('btn-plan-zoom-out')?.addEventListener('click', () => {
   planZoom = Math.max(0.5, planZoom / 1.35);
   applyPlanCompareTransform();
 });
+$('btn-plan-rotate')?.addEventListener('click', () => rotatePlanCompare(90));
 $('btn-plan-zoom-reset')?.addEventListener('click', resetPlanCompareView);
 
 const planStage = $('plan-compare-stage');
@@ -5458,19 +5504,19 @@ if (planStage) {
 
 window.addEventListener('resize', () => {
   if (state.isSplitCompare) {
-    clearPlanHiresOverlay();
-    schedulePlanHiresRender(180);
+    applyPlanCompareTransform();
   }
 });
 
 document.addEventListener('keydown', (e) => {
   if (state.isSplitCompare && !$('crop-dialog')?.open && !$('settings-dialog')?.open) {
+    const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '');
     if (e.key === 'Escape') {
       setSplitCompare(false);
-    } else if (
-      state.plans.length > 1 &&
-      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || '')
-    ) {
+    } else if (!inTextField && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'r' || e.key === 'R')) {
+      e.preventDefault();
+      rotatePlanCompare(90);
+    } else if (state.plans.length > 1 && !inTextField) {
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         selectActivePlan(state.activePlanIdx - 1);

@@ -36,6 +36,29 @@ export function extractDanishPostcode(text) {
   return m ? m[1] : '';
 }
 
+export function extractMentionedDistanceMeters(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  let maxM = 0;
+  const kmRe = /(?:^|[^\d.,:])(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:km|kilometer)(?![a-zæøå/])/gi;
+  let m;
+  while ((m = kmRe.exec(s)) !== null) {
+    const val = parseFloat(m[1].replace(',', '.'));
+    if (Number.isFinite(val)) {
+      const meters = Math.round(val * 1000);
+      if (meters >= 100 && meters <= 10000 && meters > maxM) maxM = meters;
+    }
+  }
+  const mRe = /(?:^|[^\d.,:])(\d{3,5}|\d\.\d{3})\s*(?:meter|m)(?![a-zæøå/]|\.[a-zæøå])/gi;
+  while ((m = mRe.exec(s)) !== null) {
+    const val = parseInt(m[1].replace(/\./g, ''), 10);
+    if (Number.isFinite(val) && val >= 100 && val <= 10000 && val > maxM) {
+      maxM = val;
+    }
+  }
+  return maxM;
+}
+
 export function filterNominatimItemsByPostcode(items, wantedPostcode, anchorPt = null, distFn = null) {
   if (!Array.isArray(items) || !items.length) return [];
   const pc = String(wantedPostcode || '').trim();
@@ -219,7 +242,9 @@ OPGAVE:
    - IGNORÉR blå L11/L12 "blind vej"-skilte, A39-advarselstrekanter, gule/grønne/røde stiplede omkørselslinjer samt punktet hvor en stiplet bus-omkørsel rammer normalruten igen — en klynge af blåt L11-skilt + A39-trekant + gul tavle ved et kryds 50-150 m uden for et gråt/farvet arbejdsområde er KUN forvarsling, IKKE en O45-spærrebom.
    - FØLG ARBEJDSOMRÅDE-BÅND OG FARVEDE SPÆRRINGSLINJER: Hvis planen viser et gråt/sort-indrammet arbejdsområde, et farvet/skraveret bånd eller en sammenhængende rød spærringslinje langs en vej (også uden O45-ikoner), skal den spærrede strækning følge hele feltet/linjen trofast fra præcis dér hvor den starter (også forbi evt. sidevejskryds inde i feltet) til præcis dér hvor den slutter (stræk den ikke ud til et nærliggende kryds med hvidt mellemrum, og sæt aldrig startpunktet på den modsatte side af en krydsende hovedvej blot fordi vejnavnet står trykt dér).
    - O45-BOM SLÅR YDRE C21/C22-FORVARSLING: Når der på samme vej både står en fysisk rød/hvid O45-spærrebom og længere ude et fritstående C21/C22-skilt ("Indkørsel forbudt" / "Arbejdskørsel tilladt" / "Beboerkørsel tilladt"), slutter selve spærringen ved O45-bommen — træk den ikke videre ud til det ydre C21/C22-skilt.
+   - O45-BOM MED "BEBOERKØRSEL TILLADT" SPÆRRER ALTID FOR GENNEMKØRSEL OG BUSSER: En fysisk rød/hvid O45-spærrebom — også når undertavlen siger "Spærret for gennemkørsel" eller "Beboerkørsel tilladt" — spærrer ALTID vejen for gennemkørende trafik og busser og SKAL medtages. Det er KUN fritstående C21/C22- eller L11-skilte UDEN O45-bom længere ude ad vejen, der er forvarsling.
    - SAMMENHÆNGENDE SPÆRRET STRÆKNING MELLEM O45-BOMME: Når der står O45-bomme i hver ende af den samme vej (fx 300-2500 m fra hinanden uden farvet streg imellem), eller omkring et sammenhængende kvarter, er HELE vejstrækningen mellem bommene spærret og SKAL forbindes som ét sammenhængende segment — tegn aldrig løse stumper ved hver bom med et åbent hul i midten.
+   - FLERE SEPARATE O45-PAR / DELETAPER PÅ SAMME VEJ: Når en skilteplan viser flere tydeligt adskilte spærrezoner/deletaper på samme gade (hver med sit eget par fysiske O45-spærrebomme og synligt åbent vejrum eller åbent kryds imellem), skal HVER separat spærrezone returneres som sit eget segment i "closedSegments" — udelad aldrig den ene zone.
 3. Tjek om HELE den spærrede strækning — både samtlige fysiske O45-bomme OG begge ender af en evt. rød/farvet spærringslinje/arbejdsområde (IKKE gule omkørselsskilte eller omkørselslinjer) — ligger synligt inden for OpenStreetMap-kortet:
    - Hvis en fysisk O45-bom ELLER en ende af en rød/farvet spærringslinje ligger uden for eller helt ude ved kanten af OpenStreetMap-kortet, sæt "needsWiderMap": true og "shiftDirection" ("north"|"south"|"east"|"west"|"northeast"|"northwest"|"southeast"|"southwest"); ellers sæt "needsWiderMap": false og "shiftDirection": null.
 4. Match hver fysisk spærring nøjagtigt over på OpenStreetMap-kortet (sammenlign husnumre, bygninger, rundkørsler, sideveje og krydsnumre) og angiv dens (x, y) i 0..1000 i "o45Markers" (ved farvede spærringslinjer uden O45-ikoner angives linjens start- og slutpunkt i "o45Markers").
