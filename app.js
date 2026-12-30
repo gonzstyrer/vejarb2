@@ -2927,6 +2927,8 @@ function clearAllPlans() {
   state.plans = [];
   state.activePlanIdx = 0;
   $('file-input').value = '';
+  const extraInfoEl = $('extra-info-input');
+  if (extraInfoEl) extraInfoEl.value = '';
   $('ai-box').classList.add('hidden');
   hidePass2ConfirmBox();
   $('crop-preview-box').classList.add('hidden');
@@ -3108,7 +3110,7 @@ function setSplitCompare(active) {
   bar.classList.toggle('hidden', !shouldOpen);
   pane.classList.toggle('hidden', !shouldOpen);
   if (btn) {
-    btn.textContent = shouldOpen ? '✕ Luk ½ / ½' : '⇔ Side-om-side';
+    btn.textContent = shouldOpen ? '✕ ½/½' : '⇔ ½/½';
   }
 
   if (shouldOpen) {

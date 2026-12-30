@@ -28,7 +28,7 @@
       integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261230b" />
+    <link rel="stylesheet" href="styles.css?v=20261230d" />
   </head>
   <body>
     <header class="topbar">
@@ -126,16 +126,20 @@
                 <span id="plan-filename" class="filename"></span>
                 <div class="preview-actions">
                   <button id="btn-split-compare" class="btn btn-small btn-primary" type="button" title="Vis skilteplan og kort side om side (50% / 50%)">
-                    ⇔ Side-om-side
+                    ⇔ ½/½
                   </button>
                   <button id="btn-add-plan" class="btn btn-small btn-secondary" type="button" title="Tilføj flere omkørselskort eller PDF'er til samme sag">
-                    + Tilføj kort
+                    + Kort
                   </button>
                   <button id="btn-open-tab" class="btn btn-small btn-secondary" type="button" title="Åbn original PDF eller billede i ny fane">
                     ↗
                   </button>
-                  <button id="btn-open-crop" class="btn btn-small btn-secondary" type="button">🔍 Zoom-udsnit</button>
-                  <button id="btn-clear-file" class="btn btn-small btn-ghost" type="button">Fjern</button>
+                  <button id="btn-open-crop" class="btn btn-small btn-secondary" type="button" title="Marker nærbillede (zoom-udsnit) til AI">
+                    🔍 Udsnit
+                  </button>
+                  <button id="btn-clear-file" class="btn btn-small btn-ghost btn-preview-clear" type="button" title="Fjern skilteplan og ryd ekstra info">
+                    Fjern
+                  </button>
                 </div>
               </div>
             </div>
@@ -365,6 +369,6 @@
       integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
       crossorigin=""
     ></script>
-    <script type="module" src="app.js?v=20261230c"></script>
+    <script type="module" src="app.js?v=20261230d"></script>
   </body>
 </html>
