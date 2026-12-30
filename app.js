@@ -3721,6 +3721,13 @@ async function applyCopilotText(raw) {
 }
 
 $('btn-apply-copilot').addEventListener('click', () => applyCopilotText($('copilot-paste-input').value));
+$('btn-clear-copilot')?.addEventListener('click', () => {
+  const input = $('copilot-paste-input');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+});
 $('copilot-paste-input').addEventListener('paste', () => {
   setTimeout(() => applyCopilotText($('copilot-paste-input').value), 50);
 });
