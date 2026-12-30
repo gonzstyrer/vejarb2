@@ -1188,6 +1188,18 @@ textarea {
   white-space: nowrap;
 }
 
+.correction-save-error {
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--red-bg);
+  border: 1px solid var(--red-border);
+  color: var(--red);
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
 /* Settings modal saved corrections list */
 .settings-divider {
   border: 0;
@@ -1240,6 +1252,33 @@ textarea {
   margin: 0;
   font-size: 0.76rem;
   line-height: 1.4;
+}
+
+.corrections-status {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.35;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.corrections-status.is-error {
+  background: var(--red-bg);
+  border-color: var(--red-border);
+  color: var(--red);
+}
+
+.correction-item-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: light-dark(#1d4ed8, #93c5fd);
 }
 
 .corrections-list {

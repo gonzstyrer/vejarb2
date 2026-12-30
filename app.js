@@ -19,12 +19,23 @@ import {
   trimOsrmRouteToPreferredRoad,
   checkRoutesShared,
 } from './shared-routes.js?v=20261230a';
+import {
+  getCorrectionStorageNames,
+  sanitizeAttachmentZipName,
+  buildZipBytes,
+} from './shared-zip.js?v=20261230b';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
 const AI_MODE_STORAGE = 'vejarb_ai_mode';
 const PAUSE_PASS1_STORAGE = 'vejarb_pause_after_pass1';
-const CORRECTIONS_STORAGE = 'vejarb_saved_corrections';
+const {
+  scope: CORRECTIONS_SCOPE,
+  storageKey: CORRECTIONS_STORAGE,
+  dbName: CORRECTIONS_IDB_NAME,
+} = getCorrectionStorageNames(typeof window !== 'undefined' ? window.location?.pathname : '', 'vejarb2');
+const CORRECTIONS_IDB_STORE = 'files';
+const CORRECTIONS_IDB_VERSION = 1;
 const MAX_SAVED_CORRECTIONS = 100;
 const MAX_PLANS = 6;
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
@@ -190,11 +201,143 @@ function loadSavedCorrections() {
 
 function saveSavedCorrections(list) {
   try {
-    localStorage.setItem(CORRECTIONS_STORAGE, JSON.stringify(list.slice(0, MAX_SAVED_CORRECTIONS)));
+    const trimmed = list.slice(0, MAX_SAVED_CORRECTIONS);
+    const evicted = list.slice(MAX_SAVED_CORRECTIONS);
+    localStorage.setItem(CORRECTIONS_STORAGE, JSON.stringify(trimmed));
+    if (evicted.length) {
+      const evictedIds = evicted.flatMap((it) => (it.attachments || []).map((a) => a.fileId).filter(Boolean));
+      if (evictedIds.length) {
+        idbDeleteFiles(evictedIds).catch(() => {});
+      }
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+function openCorrectionFilesDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('Browseren understøtter ikke IndexedDB.'));
+      return;
+    }
+    let req;
+    try {
+      req = indexedDB.open(CORRECTIONS_IDB_NAME, CORRECTIONS_IDB_VERSION);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CORRECTIONS_IDB_STORE)) {
+        db.createObjectStore(CORRECTIONS_IDB_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Kunne ikke åbne fil-lageret (IndexedDB).'));
+    req.onblocked = () => reject(new Error('Fil-lageret (IndexedDB) er blokeret af en anden fane.'));
+  });
+}
+
+async function idbPutFiles(records) {
+  if (!records.length) return;
+  const db = await openCorrectionFilesDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CORRECTIONS_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(CORRECTIONS_IDB_STORE);
+      for (const rec of records) {
+        store.put(rec);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Kunne ikke skrive fil til browserens lager.'));
+      tx.onabort = () => reject(tx.error || new Error('Lagring af fil blev afbrudt (muligvis manglende diskplads).'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbGetFile(fileId) {
+  const db = await openCorrectionFilesDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CORRECTIONS_IDB_STORE, 'readonly');
+      const req = tx.objectStore(CORRECTIONS_IDB_STORE).get(fileId);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('Kunne ikke læse fil fra browserens lager.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbDeleteFiles(fileIds) {
+  const ids = (fileIds || []).filter(Boolean);
+  if (!ids.length) return;
+  const db = await openCorrectionFilesDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CORRECTIONS_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(CORRECTIONS_IDB_STORE);
+      for (const id of ids) store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Kunne ikke slette fil fra lageret.'));
+      tx.onabort = () => reject(tx.error || new Error('Sletning af fil blev afbrudt.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function idbClearAllFiles() {
+  const db = await openCorrectionFilesDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(CORRECTIONS_IDB_STORE, 'readwrite');
+      tx.objectStore(CORRECTIONS_IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Kunne ikke rydde fil-lageret.'));
+      tx.onabort = () => reject(tx.error || new Error('Rydning af fil-lageret blev afbrudt.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function formatBytesShort(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+  if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${n} B`;
+}
+
+function setCorrectionSaveError(msg = '') {
+  const el = $('correction-save-error');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function setCorrectionsModalStatus(msg = '', isError = false) {
+  const el = $('corrections-status');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    el.classList.remove('is-error');
+    return;
+  }
+  el.textContent = msg;
+  el.classList.toggle('is-error', Boolean(isError));
+  el.classList.remove('hidden');
 }
 
 function cloneSegments(segs) {
@@ -261,6 +404,7 @@ function resetAiBaseline() {
   state.aiCorrectionSavedDirty = false;
   const noteInput = $('correction-note-input');
   if (noteInput) noteInput.value = '';
+  setCorrectionSaveError('');
   updateCorrectionSaveUI();
 }
 
@@ -333,65 +477,170 @@ function summarizeRoutesForCorrection(result) {
   };
 }
 
-function saveCurrentCorrection() {
+function collectUniqueRawPlanFiles() {
+  const seenKeys = new Set();
+  const files = [];
+  for (const plan of state.plans || []) {
+    if (!plan?.rawFile) continue;
+    const key = plan.rawFileKey || plan.id;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    files.push({
+      file: plan.rawFile,
+      name: plan.rawFileName || plan.rawFile.name || plan.fileName || 'skilteplan',
+    });
+  }
+  return files;
+}
+
+async function saveCurrentCorrection() {
   if (!state.aiBaseline) return;
+  setCorrectionSaveError('');
   const afterSegs = cloneSegments(getAllClosureSegments());
   if (!afterSegs.length) {
     setStatus('Tegn mindst én spærret strækning før du gemmer rettelsen.', true);
     return;
   }
-  const diff = computeCorrectionDiff(state.aiBaseline.segments, afterSegs);
-  const note = ($('correction-note-input')?.value || '').trim();
-  const list = loadSavedCorrections();
-  const id = state.aiCorrectionSavedId || `corr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const entry = {
-    id,
-    savedAt: new Date().toISOString(),
-    fileName: state.aiBaseline.fileName || state.fileName || '',
-    address: state.aiBaseline.address || state.currentAddress || '',
-    closedStreet: state.aiBaseline.closedStreet || '',
-    models: state.aiBaseline.models,
-    closureSourceBefore: state.aiBaseline.closureSource,
-    groundWarning: state.aiBaseline.groundWarning,
-    note,
-    aiBefore: {
-      o45Locations: state.aiBaseline.o45Locations,
-      closedDescription: state.aiBaseline.closedDescription,
-      groundNotes: state.aiBaseline.groundNotes,
-      o45Markers: state.aiBaseline.o45Markers,
-      segments: state.aiBaseline.segments,
-      totalMeters: state.aiBaseline.totalMeters,
-    },
-    userAfter: {
-      segments: afterSegs,
-      totalMeters: diff.afterM,
-    },
-    diffSummary: {
-      beforeCount: diff.beforeCount,
-      afterCount: diff.afterCount,
-      deltaCount: diff.deltaCount,
-      deltaMeters: diff.deltaMeters,
-      maxEndpointShiftM: diff.maxEndpointShiftM,
-      summaryText: diff.summaryText,
-    },
-    affectedRoutes: summarizeRoutesForCorrection(state.lastResult),
-  };
+  const btn = $('btn-save-correction');
+  const origBtnText = btn?.textContent || '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Gemmer...';
+  }
+  try {
+    const diff = computeCorrectionDiff(state.aiBaseline.segments, afterSegs);
+    const note = ($('correction-note-input')?.value || '').trim();
+    const list = loadSavedCorrections();
+    const id = state.aiCorrectionSavedId || `corr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existingIdx = list.findIndex((item) => item.id === id);
+    const oldFileIds = existingIdx >= 0
+      ? (list[existingIdx].attachments || []).map((a) => a.fileId).filter(Boolean)
+      : [];
 
-  const existingIdx = list.findIndex((item) => item.id === id);
-  if (existingIdx >= 0) {
-    list[existingIdx] = entry;
-  } else {
-    list.unshift(entry);
+    const rawPlans = collectUniqueRawPlanFiles();
+    const fileRecords = [];
+    const attachmentsMeta = [];
+    const fileErrors = [];
+
+    for (let i = 0; i < rawPlans.length; i++) {
+      const { file, name } = rawPlans[i];
+      const safeMime = getSafeRawPreviewMime(file.type, name);
+      if (!safeMime) {
+        fileErrors.push(`"${name}" kan ikke gemmes (kun PDF, PNG, JPEG og WebP er tilladt).`);
+        continue;
+      }
+      try {
+        const bytes = await file.arrayBuffer();
+        const fileId = `${id}__${Date.now()}_${i}`;
+        fileRecords.push({
+          id: fileId,
+          correctionId: id,
+          name,
+          mime: safeMime,
+          size: bytes.byteLength,
+          savedAt: new Date().toISOString(),
+          bytes,
+        });
+        attachmentsMeta.push({
+          fileId,
+          originalName: name,
+          mimeType: safeMime,
+          sizeBytes: bytes.byteLength,
+        });
+      } catch (readErr) {
+        fileErrors.push(`Kunne ikke læse "${name}": ${readErr?.message || 'ukendt fejl'}.`);
+      }
+    }
+
+    let persistedAttachments = attachmentsMeta;
+    if (fileRecords.length) {
+      try {
+        await idbPutFiles(fileRecords);
+      } catch (idbErr) {
+        persistedAttachments = [];
+        fileErrors.push(
+          `Kunne ikke gemme ${fileRecords.length === 1 ? 'filen' : 'filerne'} i browserens lager: ${idbErr?.message || 'ukendt fejl'}.`
+        );
+      }
+    }
+
+    const entry = {
+      id,
+      savedAt: new Date().toISOString(),
+      fileName: state.aiBaseline.fileName || state.fileName || '',
+      address: state.aiBaseline.address || state.currentAddress || '',
+      closedStreet: state.aiBaseline.closedStreet || '',
+      models: state.aiBaseline.models,
+      closureSourceBefore: state.aiBaseline.closureSource,
+      groundWarning: state.aiBaseline.groundWarning,
+      note,
+      attachments: persistedAttachments,
+      aiBefore: {
+        o45Locations: state.aiBaseline.o45Locations,
+        closedDescription: state.aiBaseline.closedDescription,
+        groundNotes: state.aiBaseline.groundNotes,
+        o45Markers: state.aiBaseline.o45Markers,
+        segments: state.aiBaseline.segments,
+        totalMeters: state.aiBaseline.totalMeters,
+      },
+      userAfter: {
+        segments: afterSegs,
+        totalMeters: diff.afterM,
+      },
+      diffSummary: {
+        beforeCount: diff.beforeCount,
+        afterCount: diff.afterCount,
+        deltaCount: diff.deltaCount,
+        deltaMeters: diff.deltaMeters,
+        maxEndpointShiftM: diff.maxEndpointShiftM,
+        summaryText: diff.summaryText,
+      },
+      affectedRoutes: summarizeRoutesForCorrection(state.lastResult),
+    };
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = entry;
+    } else {
+      list.unshift(entry);
+    }
+    if (!saveSavedCorrections(list)) {
+      if (persistedAttachments.length) {
+        idbDeleteFiles(persistedAttachments.map((a) => a.fileId)).catch(() => {});
+      }
+      const errMsg = 'Kunne ikke gemme rettelsen i browserens lager (localStorage fuldt eller blokeret).';
+      setCorrectionSaveError(errMsg);
+      setStatus(errMsg, true);
+      return;
+    }
+
+    if (oldFileIds.length) {
+      const keepIds = new Set(persistedAttachments.map((a) => a.fileId));
+      const staleIds = oldFileIds.filter((fid) => !keepIds.has(fid));
+      if (staleIds.length) idbDeleteFiles(staleIds).catch(() => {});
+    }
+
+    state.aiCorrectionSavedId = id;
+    state.aiCorrectionSavedDirty = false;
+    updateCorrectionSaveUI();
+    renderCorrectionsList();
+
+    if (fileErrors.length) {
+      const errText = `⚠️ Rettelsen blev gemt, men fejl ved fillagring: ${fileErrors.join(' ')}`;
+      setCorrectionSaveError(errText);
+      setStatus(errText, true);
+    } else {
+      const fileNote = persistedAttachments.length
+        ? ` inkl. ${persistedAttachments.length} ${persistedAttachments.length === 1 ? 'fil' : 'filer'}`
+        : '';
+      setStatus(`Rettelse gemt${fileNote} (${list.length} i alt). Du kan se og eksportere dem under Indstillinger.`);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (btn.textContent === 'Gemmer...') btn.textContent = origBtnText;
+    }
+    updateCorrectionSaveUI();
   }
-  if (!saveSavedCorrections(list)) {
-    setStatus('Kunne ikke gemme rettelsen i browserens lager (localStorage fuldt eller blokeret).', true);
-    return;
-  }
-  state.aiCorrectionSavedId = id;
-  state.aiCorrectionSavedDirty = false;
-  updateCorrectionSaveUI();
-  renderCorrectionsList();
-  setStatus(`Rettelse gemt (${list.length} i alt). Du kan se og eksportere dem under Indstillinger.`);
 }
 
 function attachRoutesToSavedCorrection(result) {
@@ -406,12 +655,14 @@ function attachRoutesToSavedCorrection(result) {
 function renderCorrectionsList() {
   const listEl = $('corrections-list');
   const countEl = $('corrections-count');
+  const exportZipBtn = $('btn-export-corrections-zip');
   const exportBtn = $('btn-export-corrections');
   const clearBtn = $('btn-clear-corrections');
   if (!listEl || !countEl) return;
 
   const list = loadSavedCorrections();
   countEl.textContent = String(list.length);
+  if (exportZipBtn) exportZipBtn.disabled = list.length === 0;
   if (exportBtn) exportBtn.disabled = list.length === 0;
   if (clearBtn) clearBtn.disabled = list.length === 0;
 
@@ -435,12 +686,18 @@ function renderCorrectionsList() {
       const diffTxt = item.diffSummary?.summaryText || '';
       const filePart = item.fileName && item.fileName !== title ? ` · ${item.fileName}` : '';
       const meta = [dateStr, diffTxt].filter(Boolean).join(' · ') + filePart;
+      const atts = Array.isArray(item.attachments) ? item.attachments : [];
+      const totalBytes = atts.reduce((sum, a) => sum + (Number(a.sizeBytes) || 0), 0);
+      const filesHtml = atts.length
+        ? `<div class="correction-item-files">📎 ${atts.length} ${atts.length === 1 ? 'fil' : 'filer'} (${escapeHtml(formatBytesShort(totalBytes))})</div>`
+        : '';
       const noteHtml = item.note ? `<div class="correction-item-note">“${escapeHtml(item.note)}”</div>` : '';
       return `
         <div class="correction-item" data-corr-id="${escapeHtml(item.id)}">
           <div class="correction-item-main">
             <div class="correction-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
             <div class="correction-item-meta">${escapeHtml(meta)}</div>
+            ${filesHtml}
             ${noteHtml}
           </div>
           <button type="button" class="btn-icon-del" data-del-corr="${escapeHtml(item.id)}" title="Slet denne rettelse" aria-label="Slet rettelse">🗑️</button>
@@ -450,10 +707,20 @@ function renderCorrectionsList() {
     .join('');
 
   listEl.querySelectorAll('[data-del-corr]').forEach((delBtn) => {
-    delBtn.addEventListener('click', () => {
+    delBtn.addEventListener('click', async () => {
       const targetId = delBtn.getAttribute('data-del-corr');
-      const next = loadSavedCorrections().filter((item) => item.id !== targetId);
+      const current = loadSavedCorrections();
+      const victim = current.find((item) => item.id === targetId);
+      const next = current.filter((item) => item.id !== targetId);
       saveSavedCorrections(next);
+      const victimFileIds = (victim?.attachments || []).map((a) => a.fileId).filter(Boolean);
+      if (victimFileIds.length) {
+        try {
+          await idbDeleteFiles(victimFileIds);
+        } catch (err) {
+          setCorrectionsModalStatus(`Rettelsen blev fjernet, men filen kunne ikke slettes fra lageret: ${err?.message || 'ukendt fejl'}`, true);
+        }
+      }
       if (state.aiCorrectionSavedId === targetId) {
         state.aiCorrectionSavedId = null;
         state.aiCorrectionSavedDirty = false;
@@ -464,26 +731,150 @@ function renderCorrectionsList() {
   });
 }
 
+function triggerBlobDownload(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 function exportSavedCorrections() {
   const list = loadSavedCorrections();
   if (!list.length) return;
   const payload = {
     exportedAt: new Date().toISOString(),
-    version: 1,
+    version: 2,
+    scope: CORRECTIONS_SCOPE,
     count: list.length,
-    corrections: list,
+    corrections: list.map(({ attachments, ...rest }) => ({
+      ...rest,
+      attachments: (attachments || []).map(({ originalName, mimeType, sizeBytes }) => ({
+        originalName,
+        mimeType,
+        sizeBytes,
+      })),
+    })),
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const day = new Date().toISOString().slice(0, 10);
-  a.href = url;
-  a.download = `vejarb2-rettelser-${day}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  triggerBlobDownload(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    `${CORRECTIONS_SCOPE}-rettelser-${day}.json`
+  );
+  setCorrectionsModalStatus(`Eksporterede ${list.length} rettelser som JSON (uden filer).`);
   setStatus(`Eksporterede ${list.length} gemte rettelser til JSON.`);
+}
+
+async function exportSavedCorrectionsZip() {
+  const list = loadSavedCorrections();
+  if (!list.length) return;
+  const btn = $('btn-export-corrections-zip');
+  const origText = btn?.textContent || '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Pakker ZIP...';
+  }
+  setCorrectionsModalStatus('');
+
+  try {
+    const usedZipNames = new Set();
+    const zipEntries = [];
+    const missingFiles = [];
+    const exportedCorrections = [];
+
+    for (const item of list) {
+      const { attachments = [], ...rest } = item;
+      const exportedAtts = [];
+      for (const att of attachments) {
+        if (!att?.fileId) continue;
+        let rec = null;
+        try {
+          rec = await idbGetFile(att.fileId);
+        } catch (err) {
+          missingFiles.push(`${att.originalName || 'ukendt fil'} (${err?.message || 'læsefejl'})`);
+          exportedAtts.push({
+            originalName: att.originalName || '',
+            mimeType: att.mimeType || '',
+            sizeBytes: att.sizeBytes || 0,
+            zipPath: null,
+            missingFromStorage: true,
+          });
+          continue;
+        }
+        const safeMime = rec ? getSafeRawPreviewMime(rec.mime, rec.name || att.originalName) : null;
+        if (!rec || !rec.bytes || !safeMime) {
+          missingFiles.push(att.originalName || 'ukendt fil');
+          exportedAtts.push({
+            originalName: att.originalName || '',
+            mimeType: att.mimeType || '',
+            sizeBytes: att.sizeBytes || 0,
+            zipPath: null,
+            missingFromStorage: true,
+          });
+          continue;
+        }
+        const cleanName = sanitizeAttachmentZipName(rec.name || att.originalName, safeMime, usedZipNames);
+        if (!cleanName) {
+          missingFiles.push(att.originalName || 'ukendt fil');
+          continue;
+        }
+        const zipPath = `filer/${cleanName}`;
+        zipEntries.push({ name: zipPath, data: new Uint8Array(rec.bytes) });
+        exportedAtts.push({
+          originalName: rec.name || att.originalName || cleanName,
+          zipPath,
+          mimeType: safeMime,
+          sizeBytes: rec.bytes.byteLength,
+        });
+      }
+      exportedCorrections.push({
+        ...rest,
+        attachments: exportedAtts,
+      });
+    }
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: 2,
+      scope: CORRECTIONS_SCOPE,
+      count: exportedCorrections.length,
+      attachedFilesCount: zipEntries.length,
+      corrections: exportedCorrections,
+    };
+
+    const allEntries = [
+      { name: 'rettelser.json', data: JSON.stringify(payload, null, 2) },
+      ...zipEntries,
+    ];
+    const zipBytes = buildZipBytes(allEntries);
+    const day = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(
+      new Blob([zipBytes], { type: 'application/zip' }),
+      `${CORRECTIONS_SCOPE}-rettelser-${day}.zip`
+    );
+
+    if (missingFiles.length) {
+      const msg = `ZIP eksporteret (${exportedCorrections.length} rettelser, ${zipEntries.length} filer), men ${missingFiles.length} fil(er) manglede i browserens lager: ${missingFiles.slice(0, 3).join(', ')}.`;
+      setCorrectionsModalStatus(msg, true);
+      setStatus(msg, true);
+    } else {
+      const msg = `Eksporterede ${exportedCorrections.length} rettelser og ${zipEntries.length} ${zipEntries.length === 1 ? 'fil' : 'filer'} til ZIP.`;
+      setCorrectionsModalStatus(msg, false);
+      setStatus(msg);
+    }
+  } catch (err) {
+    const msg = `ZIP-eksport fejlede: ${err?.message || 'ukendt fejl'}`;
+    setCorrectionsModalStatus(msg, true);
+    setStatus(msg, true);
+  } finally {
+    if (btn) {
+      btn.disabled = loadSavedCorrections().length === 0;
+      btn.textContent = origText;
+    }
+  }
 }
 
 function getAllClosureSegments() {
@@ -2772,8 +3163,14 @@ async function addPlanFiles(fileList) {
       truncated = true;
       break;
     }
+    const safeMime = getSafeRawPreviewMime(file.type, file.name);
+    if (!safeMime) {
+      setStatus(`Filtypen for "${file.name || 'ukendt fil'}" understøttes ikke. Kun PDF, PNG, JPEG og WebP må åbnes og gemmes.`, true);
+      continue;
+    }
+    const rawFileKey = `raw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const objUrl = createObjectUrlForFile(file);
-    const isPdf = file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
+    const isPdf = safeMime === 'application/pdf';
     if (isPdf) {
       setStatus(`Indlæser PDF (${file.name})...`);
       try {
@@ -2814,6 +3211,9 @@ async function addPlanFiles(fileList) {
           state.plans.push({
             id: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             fileName: labelName,
+            rawFile: file,
+            rawFileKey,
+            rawFileName: file.name || 'skilteplan.pdf',
             previewDataUrl: previewUrl,
             imageBase64: aiUrl.split(',')[1],
             imageMime: 'image/jpeg',
@@ -2856,12 +3256,17 @@ async function addPlanFiles(fileList) {
       if (state.plans.length === 0 && files.length === 1) {
         autoCrop = await generateAutoCropForImage(dataUrl);
       }
+      const imgExt = safeMime === 'image/png' ? '.png' : safeMime === 'image/webp' ? '.webp' : '.jpg';
+      const defaultName = `Billede_${state.plans.length + 1}${imgExt}`;
       state.plans.push({
         id: `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        fileName: file.name || `Billede ${state.plans.length + 1}`,
+        fileName: file.name || defaultName,
+        rawFile: file,
+        rawFileKey,
+        rawFileName: file.name || defaultName,
         previewDataUrl: dataUrl,
         imageBase64: dataUrl.split(',')[1],
-        imageMime: file.type || 'image/png',
+        imageMime: safeMime,
         objectUrl: objUrl,
         pdfPage: null,
         autoCropBase64: autoCrop?.base64 || null,
@@ -5466,15 +5871,23 @@ $('btn-settings').addEventListener('click', () => {
   if (modeSel) modeSel.value = getAiMode();
   const pauseChk = $('ai-pause-pass1-check');
   if (pauseChk) pauseChk.checked = shouldPauseAfterPass1();
+  setCorrectionsModalStatus('');
   renderCorrectionsList();
   $('settings-dialog').showModal();
 });
+$('btn-export-corrections-zip')?.addEventListener('click', exportSavedCorrectionsZip);
 $('btn-export-corrections')?.addEventListener('click', exportSavedCorrections);
-$('btn-clear-corrections')?.addEventListener('click', () => {
+$('btn-clear-corrections')?.addEventListener('click', async () => {
   const list = loadSavedCorrections();
   if (!list.length) return;
-  if (!window.confirm(`Slet alle ${list.length} gemte AI-rettelser fra denne browser?`)) return;
+  if (!window.confirm(`Slet alle ${list.length} gemte AI-rettelser og deres tilhørende filer fra denne browser?`)) return;
   saveSavedCorrections([]);
+  try {
+    await idbClearAllFiles();
+    setCorrectionsModalStatus('Alle gemte rettelser og tilhørende filer blev slettet.');
+  } catch (err) {
+    setCorrectionsModalStatus(`Rettelseslisten blev ryddet, men fil-lageret kunne ikke ryddes helt: ${err?.message || 'ukendt fejl'}`, true);
+  }
   state.aiCorrectionSavedId = null;
   state.aiCorrectionSavedDirty = false;
   updateCorrectionSaveUI();

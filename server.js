@@ -37,6 +37,7 @@ const ALLOWED_STATIC_FILES = new Map([
   ['/app.js', 'app.js'],
   ['/shared-ai.js', 'shared-ai.js'],
   ['/shared-routes.js', 'shared-routes.js'],
+  ['/shared-zip.js', 'shared-zip.js'],
   ['/favicon.svg', 'favicon.svg'],
 ]);
 

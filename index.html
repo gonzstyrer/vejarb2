@@ -28,7 +28,7 @@
       integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
       crossorigin=""
     />
-    <link rel="stylesheet" href="styles.css?v=20261229u" />
+    <link rel="stylesheet" href="styles.css?v=20261230b" />
   </head>
   <body>
     <header class="topbar">
@@ -111,7 +111,7 @@
             <h2>Upload skilteplan (PDF eller billede)</h2>
           </div>
           <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Træk en eller flere PDF'er eller billeder hertil">
-            <input id="file-input" type="file" accept="application/pdf,image/*" multiple hidden />
+            <input id="file-input" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" multiple hidden />
             <div id="dropzone-empty" class="dropzone-empty">
               <div class="drop-icon">📄</div>
               <p><strong>Træk en eller flere PDF'er / billeder hertil</strong></p>
@@ -241,6 +241,7 @@
                 💾 Gem rettelse
               </button>
             </div>
+            <div id="correction-save-error" class="correction-save-error hidden" role="alert"></div>
           </div>
 
           <button id="btn-check" class="btn btn-primary btn-full" type="button">
@@ -314,8 +315,11 @@
               <span id="corrections-count" class="corrections-count">0</span>
             </div>
             <div class="corrections-actions">
+              <button id="btn-export-corrections-zip" class="btn btn-small btn-primary" type="button">
+                ⬇️ Eksportér ZIP
+              </button>
               <button id="btn-export-corrections" class="btn btn-small btn-secondary" type="button">
-                ⬇️ Eksportér JSON
+                ⬇️ Kun JSON
               </button>
               <button id="btn-clear-corrections" class="btn btn-small btn-ghost" type="button">
                 🗑️ Ryd alle
@@ -323,8 +327,9 @@
             </div>
           </div>
           <p class="muted corrections-hint">
-            Gemte rettelser indeholder kun koordinater, AI-forslag og din note (aldrig API-nøgle eller PDF). Eksportér JSON-filen og del den for at forbedre analysen.
+            Gemte rettelser og tilhørende PDF-/billedfiler (kun PDF, PNG, JPEG og WebP) gemmes <strong>ukrypteret</strong> lokalt i denne browser (aldrig API-nøgler). Uploadede skilteplaner kan indeholde <strong>personoplysninger</strong> (fx navne, telefonnumre eller adresser) — slet rettelserne, når de ikke længere bruges, og del kun eksporten med relevante modtagere.
           </p>
+          <div id="corrections-status" class="corrections-status hidden" role="status"></div>
           <div id="corrections-list" class="corrections-list"></div>
         </div>
 
@@ -360,6 +365,6 @@
       integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
       crossorigin=""
     ></script>
-    <script type="module" src="app.js?v=20261230a"></script>
+    <script type="module" src="app.js?v=20261230b"></script>
   </body>
 </html>

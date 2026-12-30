@@ -25,6 +25,13 @@ import {
   getDefaultCheckDates,
   checkRoutesShared,
 } from '../shared-routes.js';
+import {
+  getCorrectionStorageNames,
+  getSafeExtensionForMime,
+  sanitizeAttachmentZipName,
+  crc32,
+  buildZipBytes,
+} from '../shared-zip.js';
 import { createVejarbServer } from '../server.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -73,7 +80,7 @@ try {
     });
   }
 
-  const allowedPaths = ['/', '/index.html', '/styles.css', '/app.js', '/shared-ai.js', '/shared-routes.js'];
+  const allowedPaths = ['/', '/index.html', '/styles.css', '/app.js', '/shared-ai.js', '/shared-routes.js', '/shared-zip.js'];
   for (const p of allowedPaths) {
     await test(`tillader ${p} med HTTP 200 + sikkerhedsheadere`, async () => {
       const res = await fetch(`${baseUrl}${p}`);
@@ -191,9 +198,12 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
     'closure-confirm-status',
     'correction-save-box',
     'correction-note-input',
+    'correction-save-error',
     'btn-save-correction',
     'corrections-count',
+    'corrections-status',
     'corrections-list',
+    'btn-export-corrections-zip',
     'btn-export-corrections',
     'btn-clear-corrections',
     'btn-check',
@@ -210,6 +220,83 @@ await test('index.html indeholder alle påkrævede UI-elementer inkl. kortbekræ
   assert.ok(
     html.includes('integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"'),
     'Mangler SRI integrity-hash på Leaflet JS'
+  );
+  assert.ok(
+    html.includes('accept="application/pdf,image/png,image/jpeg,image/webp"'),
+    'file-input skal kun tillade PDF, PNG, JPEG og WebP'
+  );
+  assert.ok(
+    /ukrypteret/i.test(html) && /personoplysninger/i.test(html),
+    'Hjælpeteksten i Indstillinger skal advare om ukrypteret lagring og mulige personoplysninger'
+  );
+});
+
+await test('vejarb og vejarb2 har adskilt localStorage-nøgle og IndexedDB-navn', () => {
+  const v2Pages = getCorrectionStorageNames('/vejarb2/', 'vejarb2');
+  const v1Pages = getCorrectionStorageNames('/vejarb/', 'vejarb2');
+  const v2Local = getCorrectionStorageNames('/', 'vejarb2');
+  assert.equal(v2Pages.storageKey, 'vejarb2_saved_corrections');
+  assert.equal(v2Pages.dbName, 'vejarb2_correction_files');
+  assert.equal(v1Pages.storageKey, 'vejarb_saved_corrections');
+  assert.equal(v1Pages.dbName, 'vejarb_correction_files');
+  assert.equal(v2Local.storageKey, 'vejarb2_saved_corrections');
+  assert.equal(v2Local.dbName, 'vejarb2_correction_files');
+  assert.notEqual(v2Pages.storageKey, v1Pages.storageKey);
+  assert.notEqual(v2Pages.dbName, v1Pages.dbName);
+});
+
+await test('ZIP-filnavne renses for stier/specialtegn, tillader kun PDF/PNG/JPEG/WebP og er unikke', () => {
+  assert.equal(getSafeExtensionForMime('application/pdf'), '.pdf');
+  assert.equal(getSafeExtensionForMime('image/png'), '.png');
+  assert.equal(getSafeExtensionForMime('image/jpeg'), '.jpg');
+  assert.equal(getSafeExtensionForMime('image/webp'), '.webp');
+  assert.equal(getSafeExtensionForMime('image/svg+xml'), null);
+  assert.equal(getSafeExtensionForMime('text/html'), null);
+  assert.equal(getSafeExtensionForMime('image/gif'), null);
+
+  const used = new Set();
+  assert.equal(sanitizeAttachmentZipName('../../hemmeligt/Ålborg & Østergade!.pdf', 'application/pdf', used), 'Aalborg_Oestergade.pdf');
+  assert.equal(sanitizeAttachmentZipName('C:\\Users\\Test\\Ålborg & Østergade!.pdf', 'application/pdf', used), 'Aalborg_Oestergade_2.pdf');
+  assert.equal(sanitizeAttachmentZipName('aalborg_oestergade.pdf', 'application/pdf', used), 'aalborg_oestergade_3.pdf');
+  assert.equal(sanitizeAttachmentZipName('CON.png', 'image/png', used), 'fil_CON.png');
+  assert.equal(sanitizeAttachmentZipName('...///:::.webp', 'image/webp', used), 'skilteplan.webp');
+  assert.equal(sanitizeAttachmentZipName('ond.svg', 'image/svg+xml', used), null);
+});
+
+await test('ZIP-pakker bygger gyldig PKZIP med korrekt CRC-32 og blokerer usikre stier', () => {
+  const vec = new TextEncoder().encode('123456789');
+  assert.equal(crc32(vec), 0xcbf43926, 'CRC-32 testvektor skal matche 0xCBF43926');
+
+  const pdfPayload = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]); // %PDF-1.7
+  const zip = buildZipBytes([
+    { name: 'rettelser.json', data: '{"count":1}' },
+    { name: 'filer/plan.pdf', data: pdfPayload },
+  ]);
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  // Local file header #1 signature
+  assert.equal(dv.getUint32(0, true), 0x04034b50);
+  // End of Central Directory signature at tail (no ZIP comment)
+  const eocdOffset = zip.length - 22;
+  assert.equal(dv.getUint32(eocdOffset, true), 0x06054b50);
+  assert.equal(dv.getUint16(eocdOffset + 10, true), 2, 'ZIP skal have præcis 2 filer');
+  // Central directory signature at recorded offset
+  const cdOffset = dv.getUint32(eocdOffset + 16, true);
+  assert.equal(dv.getUint32(cdOffset, true), 0x02014b50);
+  // Embedded payload is preserved verbatim
+  const zipLatin = Buffer.from(zip).toString('latin1');
+  assert.ok(zipLatin.includes('rettelser.json'));
+  assert.ok(zipLatin.includes('filer/plan.pdf'));
+  assert.ok(zipLatin.includes('%PDF-1.7'));
+  // Reject path traversal and duplicate names
+  assert.throws(() => buildZipBytes([{ name: '../evil.pdf', data: pdfPayload }]), /Usikker ZIP-sti/);
+  assert.throws(() => buildZipBytes([{ name: 'filer\\plan.pdf', data: pdfPayload }]), /Ugyldig ZIP-sti/);
+  assert.throws(
+    () =>
+      buildZipBytes([
+        { name: 'filer/plan.pdf', data: pdfPayload },
+        { name: 'filer/PLAN.PDF', data: pdfPayload },
+      ]),
+    /Duplikeret filnavn/
   );
 });
 
