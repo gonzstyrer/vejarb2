@@ -18,7 +18,7 @@ import {
   trimPolyEnd,
   trimOsrmRouteToPreferredRoad,
   checkRoutesShared,
-} from './shared-routes.js?v=20261229o';
+} from './shared-routes.js?v=20261230a';
 
 const GEMINI_KEY_STORAGE = 'vejarb_gemini_key';
 const GEMINI_FALLBACK_KEY_STORAGE = 'vejarb_gemini_fallback_key';
@@ -5132,8 +5132,8 @@ $('btn-check').addEventListener('click', async () => {
   const origLabel = btn.textContent;
   btn.disabled = true;
   btn.classList.add('is-loading');
-  btn.textContent = 'Tjekker busruter mod Rejseplanen...';
-  setStatus('Henter stoppesteder, rutevarianter (inkl. skolebusser) og geometri fra Rejseplanen...');
+  btn.textContent = 'Tjekker busruter mod Ruteplan...';
+  setStatus('Henter stoppesteder, rutevarianter (inkl. skolebusser) og geometri fra Ruteplan...');
   statusEl.classList.add('is-loading');
 
   try {

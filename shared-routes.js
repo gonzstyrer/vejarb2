@@ -1,7 +1,7 @@
-// Fælles Rejseplanen-rutetjek og geometri for både browser (GitHub Pages) og lokal server.js
+// Fælles Ruteplan-rutetjek og geometri for både browser (GitHub Pages) og lokal server.js
 // Understøtter flere stoppesteder langs hele spærringen og alle rutevarianter pr. linje/retning (inkl. skolebusser).
 
-const REJSEPLAN_GATE_URL = 'https://www.rejseplan.dk/gate';
+const RUTEPLAN_GATE_URL = 'https://www.rejseplan.dk/gate';
 
 export function decodePoly(str) {
   let index = 0;
@@ -263,7 +263,7 @@ async function callHafasGate(svcReqL, extraHeaders = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 22000);
   try {
-    const response = await fetch(REJSEPLAN_GATE_URL, {
+    const response = await fetch(RUTEPLAN_GATE_URL, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -277,11 +277,11 @@ async function callHafasGate(svcReqL, extraHeaders = null) {
       signal: controller.signal,
     });
     if (!response.ok) {
-      throw new Error(`Rejseplanen svarede med HTTP ${response.status}.`);
+      throw new Error(`Ruteplan svarede med HTTP ${response.status}.`);
     }
     const data = await response.json();
     if (data.err && data.err !== 'OK') {
-      throw new Error(`Rejseplanen API-fejl (${data.err}): ${data.errTxt || 'Ukendt fejl'}`);
+      throw new Error(`Ruteplan API-fejl (${data.err}): ${data.errTxt || 'Ukendt fejl'}`);
     }
     return data;
   } finally {
