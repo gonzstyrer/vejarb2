@@ -3110,7 +3110,7 @@ function setSplitCompare(active) {
   bar.classList.toggle('hidden', !shouldOpen);
   pane.classList.toggle('hidden', !shouldOpen);
   if (btn) {
-    btn.textContent = shouldOpen ? '✕ ½/½' : '⇔ ½/½';
+    btn.textContent = shouldOpen ? '✕ Luk delt' : '⇔ Delt visning';
   }
 
   if (shouldOpen) {
