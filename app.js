@@ -1695,8 +1695,11 @@ function orderPointsEndToEnd(pts) {
   });
 }
 
-async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000, preferredRoadName = '') {
-  const fallback = o45Points.map((p) => [Number(p.lat.toFixed(6)), Number(p.lon.toFixed(6))]);
+async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000, preferredRoadName = '', options = {}) {
+  const strict = Boolean(options?.strict);
+  const fallback = strict
+    ? null
+    : o45Points.map((p) => [Number(p.lat.toFixed(6)), Number(p.lon.toFixed(6))]);
   if (o45Points.length < 2) return fallback;
   const pStart = o45Points[0];
   const pEnd = o45Points[o45Points.length - 1];
@@ -1704,34 +1707,51 @@ async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000, preferredR
   if (directDist < 5 || directDist > maxDirectDist) return fallback;
 
   const fetchRoute = async (pts) => {
-    try {
-      const coords = pts.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(
-        `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const data = await res.json();
-      const route = data.routes?.[0];
-      if (!route?.geometry?.coordinates?.length) return null;
-      const trimmedPts = preferredRoadName
-        ? trimOsrmRouteToPreferredRoad(route, preferredRoadName)
-        : route.geometry.coordinates.map(([ln, lt]) => [Number(lt.toFixed(6)), Number(ln.toFixed(6))]);
-      if (!trimmedPts || trimmedPts.length < 2) return null;
-      return {
-        dist: polyLengthM(trimmedPts, trimmedPts[0][0]),
-        pts: trimmedPts,
-      };
-    } catch {
-      return null;
+    const coords = pts.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8500);
+        const res = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=true`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (res.status === 429 || res.status >= 500) {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          return null;
+        }
+        if (!res.ok) return null;
+        const data = await res.json();
+        const route = data.routes?.[0];
+        if (!route?.geometry?.coordinates?.length) return null;
+        const trimmedPts = preferredRoadName
+          ? trimOsrmRouteToPreferredRoad(route, preferredRoadName)
+          : route.geometry.coordinates.map(([ln, lt]) => [Number(lt.toFixed(6)), Number(ln.toFixed(6))]);
+        if (!trimmedPts || trimmedPts.length < 2) return null;
+        return {
+          dist: polyLengthM(trimmedPts, trimmedPts[0][0]),
+          pts: trimmedPts,
+        };
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        return null;
+      }
     }
+    return null;
   };
 
   const tryBidirectional = async (pts) => {
     const fwd = await fetchRoute(pts);
+    // Only query reverse direction if forward failed or detoured noticeably (avoids doubling OSRM requests)
+    const needsRev = !fwd || fwd.dist > Math.max(directDist * 1.22, directDist + 28);
+    if (!needsRev) return fwd;
     const rev = await fetchRoute([...pts].reverse());
     let best = fwd;
     if (rev && (!best || rev.dist < best.dist)) {
@@ -1740,7 +1760,7 @@ async function snapClosureLineToRoad(o45Points, maxDirectDist = 3000, preferredR
     return best;
   };
 
-  const maxAllowed = Math.max(directDist * 1.8, directDist + 120);
+  const maxAllowed = Math.max(directDist * 2.1, directDist + 160);
   const bestAll = await tryBidirectional(o45Points);
   if (bestAll && bestAll.dist <= maxAllowed && bestAll.pts.length >= 2) {
     return bestAll.pts;
@@ -4580,21 +4600,11 @@ function routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName = '') {
   return path;
 }
 
-async function routeClosurePair(pA, pB, ways = [], preferredRoadName = '') {
+async function routeClosurePair(pA, pB, ways = [], preferredRoadName = '', options = {}) {
   const osmPath = routeBetweenPtsOnOsmWays(pA, pB, ways, preferredRoadName);
   if (osmPath && osmPath.length >= 2) return osmPath;
 
-  const directDist = distMeters(pA, pB);
-  const fwd = await snapClosureLineToRoad([pA, pB], 12000, preferredRoadName);
-  const fwdLen = fwd.length >= 2 ? polyLengthM(fwd, pA.lat) : Infinity;
-  if (fwdLen > Math.max(directDist * 1.22, directDist + 28)) {
-    const rev = await snapClosureLineToRoad([pB, pA], 12000, preferredRoadName);
-    const revLen = rev.length >= 2 ? polyLengthM(rev, pA.lat) : Infinity;
-    if (rev.length >= 2 && revLen < fwdLen) {
-      return [...rev].reverse();
-    }
-  }
-  return fwd;
+  return snapClosureLineToRoad([pA, pB], 12000, preferredRoadName, options);
 }
 
 async function buildPreciseSegmentFromGround(seg, osmGrid, o45Markers = [], sharedNodeIds = new Set()) {
@@ -4925,11 +4935,11 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
   const directDist = distMeters(pStart, pEnd);
   if (directDist < 5 || directDist > 12000) return null;
 
-  // Always start with clean 2-point routing (undirected OSM graph first, then bidirectional OSRM)
-  // so noisy AI intermediate points never pull the closure into parking lots or parallel backstreet detours.
-  const twoPt = await routeClosurePair(pStart, pEnd, ways, preferredRoadName);
-  const twoPtLen = twoPt.length >= 2 ? polyLengthM(twoPt, pStart.lat) : Infinity;
-  if (twoPt.length >= 2 && twoPtLen <= Math.max(directDist * 1.65, directDist + 90)) {
+  // Always start with clean 2-point road-snapped routing (undirected OSM graph first, then strict OSRM)
+  // so noisy AI intermediate points or transient OSRM timeouts never draw raw straight lines across fields.
+  const twoPt = await routeClosurePair(pStart, pEnd, ways, preferredRoadName, { strict: true });
+  const twoPtLen = Array.isArray(twoPt) && twoPt.length >= 2 ? polyLengthM(twoPt, pStart.lat) : Infinity;
+  if (Array.isArray(twoPt) && twoPt.length >= 2 && twoPtLen <= Math.max(directDist * 1.85, directDist + 120)) {
     // Check if an explicit intermediate corner waypoint lies far off the 2-point route (e.g. sharp 90° bend / L-shaped closure)
     if (latLngPts.length > 2) {
       let worstCorner = null;
@@ -4944,9 +4954,15 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
       const isDirectStraight = twoPtLen <= Math.max(directDist * 1.28, directDist + 45);
       const cornerThreshM = isDirectStraight ? 120 : 75;
       if (worstCorner && worstPerp > cornerThreshM && (!isDirectStraight || directDist >= 250)) {
-        const leg1 = await routeClosurePair(pStart, worstCorner, ways, preferredRoadName);
-        const leg2 = await routeClosurePair(worstCorner, pEnd, ways, preferredRoadName);
-        if (leg1.length >= 2 && leg2.length >= 2 && !hasSelfRetracingSpike(leg1, leg2)) {
+        const leg1 = await routeClosurePair(pStart, worstCorner, ways, preferredRoadName, { strict: true });
+        const leg2 = await routeClosurePair(worstCorner, pEnd, ways, preferredRoadName, { strict: true });
+        if (
+          Array.isArray(leg1) &&
+          leg1.length >= 2 &&
+          Array.isArray(leg2) &&
+          leg2.length >= 2 &&
+          !hasSelfRetracingSpike(leg1, leg2)
+        ) {
           const combined = [...leg1, ...leg2.slice(1)];
           const combLen = polyLengthM(combined, pStart.lat);
           if (combLen <= Math.max(directDist * 2.1, directDist + 200)) return combined;
