@@ -11,14 +11,15 @@ import {
   buildVisualGroundPrompt,
   callGeminiGenerate,
   formatUsageSummary,
-} from './shared-ai.js?v=20261230i';
+} from './shared-ai.js?v=20261230j';
 import {
   toMetersXY,
   polyLengthM,
   trimPolyEnd,
   trimOsrmRouteToPreferredRoad,
+  hasSelfRetracingSpike,
   checkRoutesShared,
-} from './shared-routes.js?v=20261230a';
+} from './shared-routes.js?v=20261230j';
 import {
   getCorrectionStorageNames,
   sanitizeAttachmentZipName,
@@ -4945,7 +4946,7 @@ async function snapPass2Segment(latLngPts, ways = [], preferredRoadName = '') {
       if (worstCorner && worstPerp > cornerThreshM && (!isDirectStraight || directDist >= 250)) {
         const leg1 = await routeClosurePair(pStart, worstCorner, ways, preferredRoadName);
         const leg2 = await routeClosurePair(worstCorner, pEnd, ways, preferredRoadName);
-        if (leg1.length >= 2 && leg2.length >= 2) {
+        if (leg1.length >= 2 && leg2.length >= 2 && !hasSelfRetracingSpike(leg1, leg2)) {
           const combined = [...leg1, ...leg2.slice(1)];
           const combLen = polyLengthM(combined, pStart.lat);
           if (combLen <= Math.max(directDist * 2.1, directDist + 200)) return combined;
@@ -5128,11 +5129,17 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
       (p) => p.x < edgeMargin || p.x > 1000 - edgeMargin || p.y < edgeMargin || p.y > 1000 - edgeMargin
     );
     const endpointNearEdge = hitEdgePts.length > 0;
+    // Detect severely off-center clusters (e.g. all detected markers squeezed into the bottom 24% y > 760)
+    const allFarBottom = edgePts.length >= 2 && edgePts.every((p) => p.y > 760);
+    const allFarTop = edgePts.length >= 2 && edgePts.every((p) => p.y < 240);
+    const allFarRight = edgePts.length >= 2 && edgePts.every((p) => p.x > 760);
+    const allFarLeft = edgePts.length >= 2 && edgePts.every((p) => p.x < 240);
+    const offCenterCluster = allFarBottom || allFarTop || allFarRight || allFarLeft;
     const explicitWider = Boolean(ground?.needsWiderMap);
     const mismatchRetry = ground?.mapMatches === false && curZoom >= 15 && widenStep === 0;
     const wantsWider = explicitWider
       ? curZoom > 13
-      : mismatchRetry || (ground?.mapMatches === true && endpointNearEdge && curZoom >= 15);
+      : mismatchRetry || (ground?.mapMatches === true && (endpointNearEdge || offCenterCluster) && curZoom >= 15);
     if (!wantsWider) break;
 
     const nextZoom = mismatchRetry
@@ -5150,7 +5157,7 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
       overpassRadius: nextZoom >= 16 ? 700 : 0,
     };
     let shiftVec = compassToVec(ground?.shiftDirection);
-    if (!shiftVec && hitEdgePts.length) {
+    if (!shiftVec && (hitEdgePts.length || offCenterCluster)) {
       let sx = 0;
       let sy = 0;
       for (const p of hitEdgePts) {
@@ -5159,6 +5166,10 @@ async function refineClosureWithOsmVisualGround(localKey, info, onProgress, tier
         if (p.y < edgeMargin) sy += 1;
         else if (p.y > 1000 - edgeMargin) sy -= 1;
       }
+      if (allFarLeft) sx -= 1;
+      else if (allFarRight) sx += 1;
+      if (allFarTop) sy += 1;
+      else if (allFarBottom) sy -= 1;
       const len = Math.hypot(sx, sy);
       if (len > 0) shiftVec = [sx / len, sy / len];
     }

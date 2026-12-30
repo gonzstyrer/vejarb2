@@ -236,6 +236,41 @@ async function snapPolyToRoads(poly) {
   return poly;
 }
 
+export function hasSelfRetracingSpike(leg1, leg2, minRetraceM = 35, maxCorridorM = 15) {
+  if (!Array.isArray(leg1) || leg1.length < 2 || !Array.isArray(leg2) || leg2.length < 2) return false;
+  const refLat = leg2[0][0];
+  const distToLeg1 = (pt) => {
+    let best = Infinity;
+    for (let i = 0; i < leg1.length - 1; i++) {
+      const d = distPointToSegM(pt, leg1[i], leg1[i + 1], refLat);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+  let retraceDist = 0;
+  for (let i = 0; i < leg2.length - 1; i++) {
+    const a = leg2[i];
+    const b = leg2[i + 1];
+    const [ax, ay] = toMetersXY(a[0], a[1], refLat);
+    const [bx, by] = toMetersXY(b[0], b[1], refLat);
+    const segLen = Math.hypot(bx - ax, by - ay);
+    if (segLen < 0.5) continue;
+    const steps = Math.max(1, Math.ceil(segLen / 10));
+    const stepLen = segLen / steps;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (distToLeg1(pt) <= maxCorridorM) {
+        retraceDist += stepLen;
+        if (retraceDist >= minRetraceM) return true;
+      } else {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
 export function getDefaultCheckDates() {
   // Brug alle 7 ugedage (man-søn) i en almindelig uge uden for sommerferie (juli) og juleferie (sidst i dec)
   const now = new Date();

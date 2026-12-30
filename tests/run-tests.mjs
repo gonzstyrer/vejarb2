@@ -22,6 +22,7 @@ import {
   polyLengthM,
   trimPolyEnd,
   trimOsrmRouteToPreferredRoad,
+  hasSelfRetracingSpike,
   getDefaultCheckDates,
   checkRoutesShared,
 } from '../shared-routes.js';
@@ -356,6 +357,8 @@ await test('prompt-buildere returnerer gyldige prompts med tvivl-regler', () => 
   assert.ok(p2.includes('O45-BOM SLÅR YDRE C21/C22-FORVARSLING'), 'VisualGround-prompt skal præcisere O45 vs C21/C22');
   assert.ok(p2.includes('GENNEMGÅENDE HOVEDGADE FORBI SPÆRRET KRYDS'), 'VisualGround-prompt skal håndtere hovedgade forbi kryds');
   assert.ok(p2.includes('rød/farvet spærringslinje'), 'VisualGround-prompt skal udvide kortet ved farvede spærringslinjer');
+  assert.ok(p2.includes('gråt/sort-indrammet arbejdsområde'), 'VisualGround-prompt skal nævne grå/sort-indrammede arbejdsområder');
+  assert.ok(p2.includes('SAMMENHÆNGENDE SPÆRRET STRÆKNING MELLEM O45-BOMME'), 'VisualGround-prompt skal forbinde to O45-bomme på samme vej');
   const p2Text = buildVisualGroundPrompt({ planCount: 0, info: { closedStreet: 'Hovedgade' }, extraText: 'Spærret mellem nr. 10 og 24' });
   assert.ok(p2Text.includes('IKKE vedhæftet et skilteplan-billede'), 'VisualGround-prompt skal understøtte ren tekst (planCount=0)');
   assert.ok(p2Text.includes('Spærret mellem nr. 10 og 24'), 'VisualGround-prompt skal medsende brugerens tekst');
@@ -437,6 +440,30 @@ await test('polyLengthM, trimPolyEnd og minDistBetweenPolylines regner korrekt',
   const keptBoth = trimOsrmRouteToPreferredRoad(fakeOsrmRoute, 'Tværvej A + Hovedvej B');
   const keptBothLen = polyLengthM(keptBoth, 57.0399);
   assert.ok(keptBothLen > 1320, `Forventede at begge navngivne veje bevares, fik ${keptBothLen.toFixed(1)} m`);
+
+  // Self-retracing 180-degree spike detection vs true 90-degree corner
+  const spikeLeg1 = [
+    [56.8596, 9.4180],
+    [56.8598, 9.4140], // ~240 m west
+    [56.8601, 9.4110], // ~180 m further west (dead-end waypoint)
+  ];
+  const spikeLeg2 = [
+    [56.8601, 9.4110],
+    [56.8598, 9.4140], // retraces exact same road back east
+    [56.8596, 9.4180],
+    [56.8630, 9.4120],
+  ];
+  assert.equal(hasSelfRetracingSpike(spikeLeg1, spikeLeg2), true, '180° ud-og-tilbage sidevejsspids skal afvises');
+
+  const cornerLeg1 = [
+    [56.8286, 9.3387],
+    [56.8344, 9.3400], // north
+  ];
+  const cornerLeg2 = [
+    [56.8344, 9.3400],
+    [56.8352, 9.3545], // 90° east
+  ];
+  assert.equal(hasSelfRetracingSpike(cornerLeg1, cornerLeg2), false, 'Ægte 90°-hjørne må ikke afvises');
 });
 
 if (LIVE) {
